@@ -1,0 +1,16 @@
+# Editions are built from the reviewed sources.
+/site/public/
+/output/
+
+# Local tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.DS_Store
+.env
+.env.*
+.idea/
+.vscode/
+node_modules/

@@ -1,0 +1,24 @@
+BuzzBook: Database Systems Through Implementation
+Joy Arulraj, Georgia Institute of Technology
+
+BuzzDB
+Code excerpts from BuzzDB by Joy Arulraj and contributors:
+https://github.com/jarulraj/buzzdb
+Licensed under the Apache License, Version 2.0 (LICENSE-CODE).
+Listings are excerpted, numbered and annotated for teaching. Some omit
+unrelated lines. Source revisions are recorded in chapters/buzzdb_revisions.json.
+Explanatory examples are not necessarily literal source listings.
+
+Artwork and icons
+The BuzzDB logo in site/reader/buzzdb.png identifies the upstream project.
+Source: https://github.com/user-attachments/assets/04ebaaac-3ce6-46dd-8e37-535ecd1808f8
+No trademark rights are granted by the book license.
+
+The reader includes Lucide icons, incorporating Feather icons. See
+site/reader/LUCIDE-LICENSE.txt (static/LUCIDE-LICENSE.txt in the web
+edition) for the ISC and MIT licenses and copyright notices.
+
+References
+Recommended papers are cited and linked, not redistributed. Third-party
+materials remain subject to their respective terms. Author affiliation is
+for identification and does not imply institutional endorsement.

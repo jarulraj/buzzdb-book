@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$page_title</title>
+<meta name="author" content="$author">
+<script>
+  try {
+    document.documentElement.dataset.accent = localStorage.getItem("buzzdb.accent") || "teal";
+  } catch { /* Storage can be disabled for local files. */ }
+</script>
+<link rel="stylesheet" href="${root}static/reader.css">
+<script defer src="${root}static/reader.js"></script>
+</head>
+<body id="top">
+$icons
+<a class="skip" href="#$page">Skip to $page</a>
+<header class="mast">
+  <div class="identity">
+    <a href="${root}index.html"><img src="${root}static/buzzdb.png" alt="BuzzDB" width="164" height="45"></a>
+    <button id="toggle" aria-label="Toggle $page navigation" title="Toggle $page navigation" aria-controls="rail" aria-expanded="true">@icon(PanelLeft)</button>
+  </div>
+  <nav class="crumbs" aria-label="Book navigation">
+    $breadcrumbs
+  </nav>
+  <div class="actions">
+    <button id="size" title="Reading size" aria-label="Reading size" aria-expanded="false" aria-controls="sizes">@icon(CaseSensitive)</button>
+    <div id="sizes" class="reader-options" hidden>
+      <button title="Smaller text" aria-label="Smaller text" id="smaller">@icon(Minus)</button>
+      <button id="reset" title="Reset size" aria-label="Reset size">100%</button>
+      <button title="Larger text" aria-label="Larger text" id="larger">@icon(Plus)</button>
+    </div>
+    <button id="palette" title="Accent color" aria-label="Accent color" aria-expanded="false" aria-controls="colors">@icon(Palette)</button>
+    <div id="colors" class="reader-options" role="group" aria-label="Accent colors" hidden>
+      <button data-accent="teal" title="Teal" aria-label="Teal">@icon(Check)</button>
+      <button data-accent="blue" title="Blue" aria-label="Blue">@icon(Check)</button>
+      <button data-accent="plum" title="Plum" aria-label="Plum">@icon(Check)</button>
+      <button data-accent="rust" title="Rust" aria-label="Rust">@icon(Check)</button>
+      <button data-accent="graphite" title="Graphite" aria-label="Graphite">@icon(Check)</button>
+    </div>
+    $actions
+  </div>
+</header>
+<div class="scrim" hidden></div>
+<aside id="rail">
+  <label class="search">@icon(Search)<input id="search" type="search" autocomplete="off" placeholder="$search" aria-label="$search"></label>
+  <div id="outline">
+    <nav class="$page-nav" aria-labelledby="outline-title">
+      <h2 id="outline-title">In this book</h2>
+      $sections
+    </nav>
+  </div>
+  <div id="matches" hidden>
+    <h2 role="status"></h2>
+    <nav aria-label="Search results"></nav>
+  </div>
+</aside>
+<main id="$page">
+  <article>
+    <header class="chapter-title">
+      <div><a class="kicker" href="#top">$kicker</a><h1>$title</h1></div>
+      <img src="${root}static/illustrations/$art_key.webp" alt="$art_alt" width="768" height="512">
+    </header>
+    $body
+    <footer>
+      <div class="page-turn">
+        <a href="#top">@icon(ArrowUp) Back to top</a>
+        $footer
+      </div>
+      $contribution
+      <div class="credits">
+        <span>&copy; $author</span>
+        <a href="${root}static/LICENSE.txt" rel="license">Text &amp; illustrations: CC BY 4.0</a>
+        <a href="${root}static/LICENSE-CODE.txt">Code: Apache 2.0</a>
+        <a href="${root}static/NOTICE.txt">Credits</a>
+        <a href="${root}static/LUCIDE-LICENSE.txt">Icon licenses</a>
+      </div>
+    </footer>
+  </article>
+</main>
+<dialog class="diagram-view" id="diagram-view" aria-label="Enlarged diagram">
+  <button type="button" aria-label="Close diagram" title="Close diagram">@icon(X)</button>
+</dialog>
+<div id="status" role="status"></div>
+</body>
+</html>

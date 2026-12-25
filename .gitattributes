@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.webp binary
+*.png binary
+# A numbered empty source line is a number followed by a tab.
+chapters/chapter*/chapter.md whitespace=-blank-at-eol

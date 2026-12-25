@@ -1,0 +1,516 @@
+{
+  "schema_version": "0.2.0",
+  "title": "BuzzBook",
+  "subtitle": "Database Systems Through Implementation",
+  "edition": "First edition",
+  "author": "Joy Arulraj",
+  "affiliation": "Georgia Institute of Technology",
+  "repository": "https://github.com/jarulraj/buzzbook",
+  "parts": [
+    {
+      "title": "Part I: Foundations",
+      "chapters": [
+        {
+          "chapter_number": 1,
+          "chapter_id": "chapter-01-what-a-dbms-does",
+          "chapter_key": "what-a-dbms-does",
+          "title": "What a Database System Does",
+          "backing": "v001-v003"
+        },
+        {
+          "chapter_number": 2,
+          "chapter_id": "chapter-02-data-models-and-physical-representation",
+          "chapter_key": "data-models-and-physical-representation",
+          "title": "Data Models and Physical Representation",
+          "backing": "v003-v010"
+        }
+      ]
+    },
+    {
+      "title": "Part II: Storage Management",
+      "chapters": [
+        {
+          "chapter_number": 3,
+          "chapter_id": "chapter-03-storage-hierarchy-blocks-and-io",
+          "chapter_key": "storage-hierarchy-blocks-and-io",
+          "title": "Storage Hierarchy, Blocks, and I/O Cost",
+          "backing": "v007-v014"
+        },
+        {
+          "chapter_number": 4,
+          "chapter_id": "chapter-04-pages-records-and-file-organization",
+          "chapter_key": "pages-records-and-file-organization",
+          "title": "Pages, Records, and File Organization",
+          "backing": "v010-v014"
+        },
+        {
+          "chapter_number": 5,
+          "chapter_id": "chapter-05-buffer-management",
+          "chapter_key": "buffer-management",
+          "title": "Buffer Management",
+          "backing": "v014-v015"
+        },
+        {
+          "chapter_number": 6,
+          "chapter_id": "chapter-06-replacement-policies-and-working-sets",
+          "chapter_key": "replacement-policies-and-working-sets",
+          "title": "Replacement Policies and Working Sets",
+          "backing": "v015-v018"
+        }
+      ]
+    },
+    {
+      "title": "Part III: Indexing",
+      "chapters": [
+        {
+          "chapter_number": 7,
+          "chapter_id": "chapter-07-indexing-basics-and-access-paths",
+          "chapter_key": "indexing-basics-and-access-paths",
+          "title": "Indexing Basics and Access Paths",
+          "backing": "v023-v024"
+        },
+        {
+          "chapter_number": 8,
+          "chapter_id": "chapter-08-hash-indexes",
+          "chapter_key": "hash-indexes",
+          "title": "Hash Indexes",
+          "backing": "v024-v031"
+        },
+        {
+          "chapter_number": 9,
+          "chapter_id": "chapter-09-bplus-trees",
+          "chapter_key": "bplus-trees",
+          "title": "B+ Trees",
+          "backing": "v031-v034 + z-btree"
+        },
+        {
+          "chapter_number": 10,
+          "chapter_id": "chapter-10-index-cost-and-specialized-access-paths",
+          "chapter_key": "index-cost-and-specialized-access-paths",
+          "title": "Index Cost and Specialized Access Paths",
+          "backing": "z-specialized-indexes"
+        }
+      ]
+    },
+    {
+      "title": "Part IV: Query Execution",
+      "chapters": [
+        {
+          "chapter_number": 11,
+          "chapter_id": "chapter-11-iterator-model-and-operator-interfaces",
+          "chapter_key": "iterator-model-and-operator-interfaces",
+          "title": "Iterator Model and Operator Interfaces",
+          "backing": "v034-v035"
+        },
+        {
+          "chapter_number": 12,
+          "chapter_id": "chapter-12-selection-and-predicate-evaluation",
+          "chapter_key": "selection-and-predicate-evaluation",
+          "title": "Selection and Predicate Evaluation",
+          "backing": "v035-v039"
+        },
+        {
+          "chapter_number": 13,
+          "chapter_id": "chapter-13-aggregation-and-set-oriented-execution",
+          "chapter_key": "aggregation-and-set-oriented-execution",
+          "title": "Aggregation and Set-Oriented Execution",
+          "backing": "v039-v041"
+        },
+        {
+          "chapter_number": 14,
+          "chapter_id": "chapter-14-from-logical-operators-to-physical-execution",
+          "chapter_key": "from-logical-operators-to-physical-execution",
+          "title": "From Logical Operators to Physical Execution",
+          "backing": "v041-v044"
+        },
+        {
+          "chapter_number": 15,
+          "chapter_id": "chapter-15-column-stores-and-analytical-execution",
+          "chapter_key": "column-stores-and-analytical-execution",
+          "title": "Column Stores and Analytical Execution",
+          "backing": "z-columnar"
+        }
+      ]
+    },
+    {
+      "title": "Part V: Logging and Recovery",
+      "chapters": [
+        {
+          "chapter_number": 16,
+          "chapter_id": "chapter-16-mutable-tables-and-transaction-boundaries",
+          "chapter_key": "mutable-tables-and-transaction-boundaries",
+          "title": "Mutable Tables and Transaction Boundaries",
+          "backing": "v045-v050"
+        },
+        {
+          "chapter_number": 17,
+          "chapter_id": "chapter-17-shadow-paging",
+          "chapter_key": "shadow-paging",
+          "title": "Shadow Paging",
+          "backing": "v051-v053"
+        },
+        {
+          "chapter_number": 18,
+          "chapter_id": "chapter-18-write-ahead-logging-log-records-lsns-and-pagelsn",
+          "chapter_key": "write-ahead-logging-log-records-lsns-and-pagelsn",
+          "title": "Write-Ahead Logging: Log Records, LSNs, and PageLSN",
+          "backing": "v054-v057"
+        },
+        {
+          "chapter_number": 19,
+          "chapter_id": "chapter-19-aries-recovery-analysis-redo-and-undo",
+          "chapter_key": "aries-recovery-analysis-redo-and-undo",
+          "title": "ARIES Recovery: Analysis, Redo, and Undo",
+          "backing": "v058-v061"
+        },
+        {
+          "chapter_number": 20,
+          "chapter_id": "chapter-20-checkpointing-and-restart-recovery",
+          "chapter_key": "checkpointing-and-restart-recovery",
+          "title": "Checkpointing and Restart Recovery",
+          "backing": "v062-v066"
+        }
+      ]
+    },
+    {
+      "title": "Part VI: Concurrency Control",
+      "chapters": [
+        {
+          "chapter_number": 21,
+          "chapter_id": "chapter-21-lock-tables-and-lock-modes",
+          "chapter_key": "lock-tables-and-lock-modes",
+          "title": "Lock Tables and Lock Modes",
+          "backing": "v067-v068"
+        },
+        {
+          "chapter_number": 22,
+          "chapter_id": "chapter-22-deadlocks-and-multiple-granularity-locking",
+          "chapter_key": "deadlocks-and-multiple-granularity-locking",
+          "title": "Deadlocks and Multiple-Granularity Locking",
+          "backing": "v069-v073"
+        },
+        {
+          "chapter_number": 23,
+          "chapter_id": "chapter-23-isolation-levels-and-two-phase-locking",
+          "chapter_key": "isolation-levels-and-two-phase-locking",
+          "title": "Isolation Levels and Two-Phase Locking",
+          "backing": "v074-v077"
+        },
+        {
+          "chapter_number": 24,
+          "chapter_id": "chapter-24-timestamp-ordering-and-optimistic-concurrency-control",
+          "chapter_key": "timestamp-ordering-and-optimistic-concurrency-control",
+          "title": "Timestamp Ordering and Optimistic Concurrency Control",
+          "backing": "v078-v080"
+        },
+        {
+          "chapter_number": 25,
+          "chapter_id": "chapter-25-mvcc-and-snapshot-isolation",
+          "chapter_key": "mvcc-and-snapshot-isolation",
+          "title": "MVCC and Snapshot Isolation",
+          "backing": "v081-v082"
+        }
+      ]
+    },
+    {
+      "title": "Part VII: Query Optimization",
+      "chapters": [
+        {
+          "chapter_number": 26,
+          "chapter_id": "chapter-26-physical-join-algorithms",
+          "chapter_key": "physical-join-algorithms",
+          "title": "Physical Join Algorithms",
+          "backing": "v083-v085"
+        },
+        {
+          "chapter_number": 27,
+          "chapter_id": "chapter-27-cardinality-estimation-and-cost-based-optimization",
+          "chapter_key": "cardinality-estimation-and-cost-based-optimization",
+          "title": "Cardinality Estimation and Cost-Based Optimization",
+          "backing": "v086-v090"
+        },
+        {
+          "chapter_number": 28,
+          "chapter_id": "chapter-28-left-deep-and-bushy-join-enumeration",
+          "chapter_key": "left-deep-and-bushy-join-enumeration",
+          "title": "Left-Deep and Bushy Join Enumeration",
+          "backing": "v091-v096"
+        },
+        {
+          "chapter_number": 29,
+          "chapter_id": "chapter-29-access-path-selection",
+          "chapter_key": "access-path-selection",
+          "title": "Access Path Selection",
+          "backing": "v097-v099"
+        },
+        {
+          "chapter_number": 30,
+          "chapter_id": "chapter-30-cascades-optimizer",
+          "chapter_key": "cascades-optimizer",
+          "title": "Cascades Optimizer",
+          "backing": "v100-v103"
+        },
+        {
+          "chapter_number": 31,
+          "chapter_id": "chapter-31-adaptive-query-processing-and-udf-aware-optimization",
+          "chapter_key": "adaptive-query-processing-and-udf-aware-optimization",
+          "title": "Adaptive Query Processing and UDF-Aware Optimization",
+          "backing": "v104-v105"
+        }
+      ]
+    }
+  ],
+  "chapters": [
+    {
+      "chapter_number": 1,
+      "chapter_id": "chapter-01-what-a-dbms-does",
+      "chapter_key": "what-a-dbms-does",
+      "title": "What a Database System Does",
+      "part": "Part I: Foundations",
+      "backing": "v001-v003"
+    },
+    {
+      "chapter_number": 2,
+      "chapter_id": "chapter-02-data-models-and-physical-representation",
+      "chapter_key": "data-models-and-physical-representation",
+      "title": "Data Models and Physical Representation",
+      "part": "Part I: Foundations",
+      "backing": "v003-v010"
+    },
+    {
+      "chapter_number": 3,
+      "chapter_id": "chapter-03-storage-hierarchy-blocks-and-io",
+      "chapter_key": "storage-hierarchy-blocks-and-io",
+      "title": "Storage Hierarchy, Blocks, and I/O Cost",
+      "part": "Part II: Storage Management",
+      "backing": "v007-v014"
+    },
+    {
+      "chapter_number": 4,
+      "chapter_id": "chapter-04-pages-records-and-file-organization",
+      "chapter_key": "pages-records-and-file-organization",
+      "title": "Pages, Records, and File Organization",
+      "part": "Part II: Storage Management",
+      "backing": "v010-v014"
+    },
+    {
+      "chapter_number": 5,
+      "chapter_id": "chapter-05-buffer-management",
+      "chapter_key": "buffer-management",
+      "title": "Buffer Management",
+      "part": "Part II: Storage Management",
+      "backing": "v014-v015"
+    },
+    {
+      "chapter_number": 6,
+      "chapter_id": "chapter-06-replacement-policies-and-working-sets",
+      "chapter_key": "replacement-policies-and-working-sets",
+      "title": "Replacement Policies and Working Sets",
+      "part": "Part II: Storage Management",
+      "backing": "v015-v018"
+    },
+    {
+      "chapter_number": 7,
+      "chapter_id": "chapter-07-indexing-basics-and-access-paths",
+      "chapter_key": "indexing-basics-and-access-paths",
+      "title": "Indexing Basics and Access Paths",
+      "part": "Part III: Indexing",
+      "backing": "v023-v024"
+    },
+    {
+      "chapter_number": 8,
+      "chapter_id": "chapter-08-hash-indexes",
+      "chapter_key": "hash-indexes",
+      "title": "Hash Indexes",
+      "part": "Part III: Indexing",
+      "backing": "v024-v031"
+    },
+    {
+      "chapter_number": 9,
+      "chapter_id": "chapter-09-bplus-trees",
+      "chapter_key": "bplus-trees",
+      "title": "B+ Trees",
+      "part": "Part III: Indexing",
+      "backing": "v031-v034 + z-btree"
+    },
+    {
+      "chapter_number": 10,
+      "chapter_id": "chapter-10-index-cost-and-specialized-access-paths",
+      "chapter_key": "index-cost-and-specialized-access-paths",
+      "title": "Index Cost and Specialized Access Paths",
+      "part": "Part III: Indexing",
+      "backing": "z-specialized-indexes"
+    },
+    {
+      "chapter_number": 11,
+      "chapter_id": "chapter-11-iterator-model-and-operator-interfaces",
+      "chapter_key": "iterator-model-and-operator-interfaces",
+      "title": "Iterator Model and Operator Interfaces",
+      "part": "Part IV: Query Execution",
+      "backing": "v034-v035"
+    },
+    {
+      "chapter_number": 12,
+      "chapter_id": "chapter-12-selection-and-predicate-evaluation",
+      "chapter_key": "selection-and-predicate-evaluation",
+      "title": "Selection and Predicate Evaluation",
+      "part": "Part IV: Query Execution",
+      "backing": "v035-v039"
+    },
+    {
+      "chapter_number": 13,
+      "chapter_id": "chapter-13-aggregation-and-set-oriented-execution",
+      "chapter_key": "aggregation-and-set-oriented-execution",
+      "title": "Aggregation and Set-Oriented Execution",
+      "part": "Part IV: Query Execution",
+      "backing": "v039-v041"
+    },
+    {
+      "chapter_number": 14,
+      "chapter_id": "chapter-14-from-logical-operators-to-physical-execution",
+      "chapter_key": "from-logical-operators-to-physical-execution",
+      "title": "From Logical Operators to Physical Execution",
+      "part": "Part IV: Query Execution",
+      "backing": "v041-v044"
+    },
+    {
+      "chapter_number": 15,
+      "chapter_id": "chapter-15-column-stores-and-analytical-execution",
+      "chapter_key": "column-stores-and-analytical-execution",
+      "title": "Column Stores and Analytical Execution",
+      "part": "Part IV: Query Execution",
+      "backing": "z-columnar"
+    },
+    {
+      "chapter_number": 16,
+      "chapter_id": "chapter-16-mutable-tables-and-transaction-boundaries",
+      "chapter_key": "mutable-tables-and-transaction-boundaries",
+      "title": "Mutable Tables and Transaction Boundaries",
+      "part": "Part V: Logging and Recovery",
+      "backing": "v045-v050"
+    },
+    {
+      "chapter_number": 17,
+      "chapter_id": "chapter-17-shadow-paging",
+      "chapter_key": "shadow-paging",
+      "title": "Shadow Paging",
+      "part": "Part V: Logging and Recovery",
+      "backing": "v051-v053"
+    },
+    {
+      "chapter_number": 18,
+      "chapter_id": "chapter-18-write-ahead-logging-log-records-lsns-and-pagelsn",
+      "chapter_key": "write-ahead-logging-log-records-lsns-and-pagelsn",
+      "title": "Write-Ahead Logging: Log Records, LSNs, and PageLSN",
+      "part": "Part V: Logging and Recovery",
+      "backing": "v054-v057"
+    },
+    {
+      "chapter_number": 19,
+      "chapter_id": "chapter-19-aries-recovery-analysis-redo-and-undo",
+      "chapter_key": "aries-recovery-analysis-redo-and-undo",
+      "title": "ARIES Recovery: Analysis, Redo, and Undo",
+      "part": "Part V: Logging and Recovery",
+      "backing": "v058-v061"
+    },
+    {
+      "chapter_number": 20,
+      "chapter_id": "chapter-20-checkpointing-and-restart-recovery",
+      "chapter_key": "checkpointing-and-restart-recovery",
+      "title": "Checkpointing and Restart Recovery",
+      "part": "Part V: Logging and Recovery",
+      "backing": "v062-v066"
+    },
+    {
+      "chapter_number": 21,
+      "chapter_id": "chapter-21-lock-tables-and-lock-modes",
+      "chapter_key": "lock-tables-and-lock-modes",
+      "title": "Lock Tables and Lock Modes",
+      "part": "Part VI: Concurrency Control",
+      "backing": "v067-v068"
+    },
+    {
+      "chapter_number": 22,
+      "chapter_id": "chapter-22-deadlocks-and-multiple-granularity-locking",
+      "chapter_key": "deadlocks-and-multiple-granularity-locking",
+      "title": "Deadlocks and Multiple-Granularity Locking",
+      "part": "Part VI: Concurrency Control",
+      "backing": "v069-v073"
+    },
+    {
+      "chapter_number": 23,
+      "chapter_id": "chapter-23-isolation-levels-and-two-phase-locking",
+      "chapter_key": "isolation-levels-and-two-phase-locking",
+      "title": "Isolation Levels and Two-Phase Locking",
+      "part": "Part VI: Concurrency Control",
+      "backing": "v074-v077"
+    },
+    {
+      "chapter_number": 24,
+      "chapter_id": "chapter-24-timestamp-ordering-and-optimistic-concurrency-control",
+      "chapter_key": "timestamp-ordering-and-optimistic-concurrency-control",
+      "title": "Timestamp Ordering and Optimistic Concurrency Control",
+      "part": "Part VI: Concurrency Control",
+      "backing": "v078-v080"
+    },
+    {
+      "chapter_number": 25,
+      "chapter_id": "chapter-25-mvcc-and-snapshot-isolation",
+      "chapter_key": "mvcc-and-snapshot-isolation",
+      "title": "MVCC and Snapshot Isolation",
+      "part": "Part VI: Concurrency Control",
+      "backing": "v081-v082"
+    },
+    {
+      "chapter_number": 26,
+      "chapter_id": "chapter-26-physical-join-algorithms",
+      "chapter_key": "physical-join-algorithms",
+      "title": "Physical Join Algorithms",
+      "part": "Part VII: Query Optimization",
+      "backing": "v083-v085"
+    },
+    {
+      "chapter_number": 27,
+      "chapter_id": "chapter-27-cardinality-estimation-and-cost-based-optimization",
+      "chapter_key": "cardinality-estimation-and-cost-based-optimization",
+      "title": "Cardinality Estimation and Cost-Based Optimization",
+      "part": "Part VII: Query Optimization",
+      "backing": "v086-v090"
+    },
+    {
+      "chapter_number": 28,
+      "chapter_id": "chapter-28-left-deep-and-bushy-join-enumeration",
+      "chapter_key": "left-deep-and-bushy-join-enumeration",
+      "title": "Left-Deep and Bushy Join Enumeration",
+      "part": "Part VII: Query Optimization",
+      "backing": "v091-v096"
+    },
+    {
+      "chapter_number": 29,
+      "chapter_id": "chapter-29-access-path-selection",
+      "chapter_key": "access-path-selection",
+      "title": "Access Path Selection",
+      "part": "Part VII: Query Optimization",
+      "backing": "v097-v099"
+    },
+    {
+      "chapter_number": 30,
+      "chapter_id": "chapter-30-cascades-optimizer",
+      "chapter_key": "cascades-optimizer",
+      "title": "Cascades Optimizer",
+      "part": "Part VII: Query Optimization",
+      "backing": "v100-v103"
+    },
+    {
+      "chapter_number": 31,
+      "chapter_id": "chapter-31-adaptive-query-processing-and-udf-aware-optimization",
+      "chapter_key": "adaptive-query-processing-and-udf-aware-optimization",
+      "title": "Adaptive Query Processing and UDF-Aware Optimization",
+      "part": "Part VII: Query Optimization",
+      "backing": "v104-v105"
+    }
+  ],
+  "excluded_topics": [
+    "parallel and distributed systems"
+  ]
+}
