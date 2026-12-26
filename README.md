@@ -6,7 +6,13 @@
 
 ![Version 1.0.0 (2026-12-26)](https://img.shields.io/badge/Version-1.0.0%20%282026--12--26%29-08766b)
 
-This book is concerned with the design and implementation of relational database systems. We shall study the subject by constructing one, called [BuzzDB](https://github.com/jarulraj/buzzdb), in C++. The book is divided into seven parts.
+This book is concerned with the design and implementation of relational database systems. We shall study the subject by constructing one, called [BuzzDB](https://github.com/jarulraj/buzzdb), in C++.
+
+<a href="https://jarulraj.github.io/buzzdb-book/"><img src="https://img.shields.io/badge/Read%20Online-08766b?style=for-the-badge" width="156" alt="Read Online"></a>
+
+[PDF](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.pdf) · [TokenSmith Markdown](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.tokensmith.md)
+
+The book is divided into seven parts.
 
 - **[Part I: Foundations](https://jarulraj.github.io/buzzdb-book/#part-i-foundations).** We consider why a programmer who can read and write files should want a database system, and distinguish the logical description of data from its physical representation.
 - **[Part II: Storage Management](https://jarulraj.github.io/buzzdb-book/#part-ii-storage-management).** We examine how records are organized on secondary storage and which portions of a database it pays to keep in main memory.
@@ -15,8 +21,6 @@ This book is concerned with the design and implementation of relational database
 - **[Part V: Logging and Recovery](https://jarulraj.github.io/buzzdb-book/#part-v-logging-and-recovery).** We determine what information must be recorded during the normal operation of a database system if it is to recover from a failure.
 - **[Part VI: Concurrency Control](https://jarulraj.github.io/buzzdb-book/#part-vi-concurrency-control).** We consider under what circumstances several transactions may proceed concurrently and still produce a result obtainable by executing them one at a time.
 - **[Part VII: Query Optimization](https://jarulraj.github.io/buzzdb-book/#part-vii-query-optimization).** A query ordinarily specifies what information is wanted. We consider how the database system can estimate the costs of alternative methods of obtaining it and choose among them.
-
-[Read online](https://jarulraj.github.io/buzzdb-book/) · [PDF](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.pdf) · [TokenSmith Markdown](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.tokensmith.md)
 
 <details>
 <summary>Contents</summary>

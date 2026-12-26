@@ -710,12 +710,7 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
     info = (
         f'<div class="book-info"><strong>{html.escape(toc_data["subtitle"])}</strong>'
         f'{html.escape(toc_data["author"])} &middot; {html.escape(toc_data["affiliation"])}'
-        '<nav aria-label="Downloads">'
-        '<a href="appendix.html">Glossary and Index</a>'
-        f'<a href="downloads/{export_book.PDF_OUT.name}">Read PDF</a>'
-        f'<a href="downloads/{export_book.TOKENSMITH_OUT.name}" download>TokenSmith Markdown</a>'
-        f'<a href="downloads/{export_book.MANIFEST_OUT.name}" download>Manifest</a>'
-        '</nav></div>'
+        '</div>'
     )
     prologue = (
         '<section class="book-part" id="prologue-entry"><div class="part-row">'
