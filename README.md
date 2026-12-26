@@ -2,19 +2,16 @@
 
 # BuzzDB Book: Database Systems Through Implementation
 
-**Joy Arulraj** · Georgia Institute of Technology · Version 1.0.0 (2026-12-26)
+**Joy Arulraj** · Georgia Institute of Technology · ![Version 1.0.0 (2026-12-26)](https://img.shields.io/badge/Version-1.0.0%20%282026--12--26%29-08766b)
 
-BuzzDB starts with a C++ program that adds up seven sales. Why put those records on pages? What happens when two transactions update the same page? Which changes survive a crash? This book follows those questions through the source of [BuzzDB](https://github.com/jarulraj/buzzdb), a teaching database that grows one implementation at a time.
+We shall examine successive versions of [BuzzDB](https://github.com/jarulraj/buzzdb), a database system written in C++. To find out what an improvement accomplishes, it is useful to have the unimproved program at hand.
 
-[Read online](https://jarulraj.github.io/buzzdb-book/) · [PDF](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.pdf) · [TokenSmith Markdown](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.tokensmith.md) · [Release and manifest](https://github.com/jarulraj/buzzdb-book/releases/tag/v1.0.0)
+[Read online](https://jarulraj.github.io/buzzdb-book/) · [PDF](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.pdf) · [TokenSmith Markdown](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.tokensmith.md)
 
-[Prologue](chapters/prologue.md) · [Start with Chapter 1](chapters/chapter01/chapter.md) · [Chapter explorers](#chapter-explorers) · [Build the reader and PDF](#build-the-book) · [Contribute](CONTRIBUTING.md)
+<details>
+<summary>Contents</summary>
 
-In [Chapter 9](chapters/chapter09/chapter.md), the search for 60 visits just three nodes. The reader shows the path through the B+ tree and the line of C++ that chooses the next child.
-
-![Chapter 9 in the web reader. The highlighted path goes from the root through the node with separators 25 and 50 to the leaf containing 50 and 60.](docs/screenshots/bplus-tree-lookup.png)
-
-## Contents
+[Prologue](chapters/prologue.md)
 
 ### Part I: Foundations
 
@@ -68,64 +65,8 @@ In [Chapter 9](chapters/chapter09/chapter.md), the search for 60 visits just thr
 30. [Cascades Optimizer](chapters/chapter30/chapter.md)
 31. [Adaptive Query Processing and UDF-Aware Optimization](chapters/chapter31/chapter.md)
 
-### Appendix: Glossary and Index
+</details>
 
-The web reader and PDF combine each chapter's Key Terms with the [additional entries and cross-references](chapters/appendix.md). Edit a definition in its chapter. The search export keeps definitions there, without duplicating them in the index.
+[Build and test](BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Cite](CITATION.cff) · [Credits](NOTICE)
 
-## Build the book
-
-Use a full Git checkout for page history, Python 3.12 and an isolated environment. From the repository root on macOS or Linux:
-
-```sh
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python site/build.py
-python scripts/check_book.py
-python -m unittest discover -s tests
-```
-
-Open `site/public/index.html` directly in a browser. The reader, diagrams and downloads work offline. Source links and papers lead to external sites. The build uses the checked-in Markdown and artwork; it needs no model, API key or adjacent checkout.
-
-| Edition | Local file |
-| --- | --- |
-| Web reader | `site/public/index.html` |
-| Prologue | `site/public/prologue.html` |
-| Glossary and Index | `site/public/appendix.html` |
-| PDF with linked contents | `output/pdf/buzzdb-book.pdf` |
-| Markdown with section-aware search markers | `output/tokensmith/buzzdb-book.tokensmith.md` |
-| Chapter list, source hashes, download hashes and chunk counts | `output/tokensmith/buzzdb-book.manifest.json` |
-
-The reader's downloads are copies of the same exports. For semantic search, use the marked Markdown rather than extracting text from the PDF. Treat marker IDs as local to that edition and record the manifest with the index.
-
-## Chapter explorers
-
-Each chapter has an interactive example in the [web reader](#build-the-book). **Open in explorer** restores the inputs and the step shown in a figure. Change an input, step through the execution and compare it with the annotated BuzzDB listing.
-
-In [Chapter 6](chapters/chapter06/chapter.md), three buffer managers receive the same requests and have room for five pages apiece. Just before request 22, only 2Q still has page 2. Go back to step 12 to see which page each policy evicted.
-
-![Buffer replacement at step 22. LRU and FIFO must reload page 2, while 2Q finds it in the hot queue.](docs/screenshots/buffer-replacement.png)
-
-### Testing the simulators
-
-Run the same tests as GitHub Actions with Node.js 24. No package installation or book build is required.
-
-```sh
-node --test tests/*.test.cjs
-```
-
-The portable tests compare the simulators with the book's examples, figures and exercise answers. Additional tests compare them with C++ implementations. Each native comparison is skipped unless its reference is available:
-
-- `BUZZDB_ROOT`: a local BuzzDB Git checkout containing the [pinned revisions](chapters/buzzdb_revisions.json).
-- `QUIZ_ORACLES`: the directory containing the C++ quiz oracles.
-- `BUZZDB_BUFFER_ORACLE`: the compiled buffer comparison program.
-
-## Sources and corrections
-
-The [chapter files](chapters/) are the source for every edition. [The contents](configs/global_toc.json) define the reading order. Each annotated listing points to the [BuzzDB revision](chapters/buzzdb_revisions.json) used in that chapter. AI tools assisted with drafting, illustration and editing. Corrections to an explanation, calculation or code example are welcome. See [Contributing](CONTRIBUTING.md).
-
-## Citation and reuse
-
-Joy Arulraj. *BuzzDB Book: Database Systems Through Implementation*. Version 1.0.0 (2026-12-26). Cite the chapter and revision where relevant. See [CITATION.cff](CITATION.cff).
-
-Original text and illustrations: [CC BY 4.0](LICENSE). Software and code examples: [Apache 2.0](LICENSE-CODE). See [credits and exceptions](NOTICE) and the [icon licenses](site/reader/LUCIDE-LICENSE.txt).
+Text and illustrations: [CC BY 4.0](LICENSE). Code: [Apache 2.0](LICENSE-CODE). AI tools assisted with drafting, illustration and editing.

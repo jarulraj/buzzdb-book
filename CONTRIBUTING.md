@@ -7,7 +7,7 @@ For a factual correction, include the chapter, section, page revision and an exa
 1. Use **Edit this page** in the published reader, or edit `chapters/chapterNN/chapter.md` directly. The contents page links to `configs/global_toc.json`. Keep a pull request focused on one correction.
 2. Keep the opening paragraph between the title and the first section. Preserve existing listing IDs, chapter paths and section links. Changing a heading can change its anchor.
 3. For a numbered listing, check the file at the commit in [buzzdb_revisions.json](chapters/buzzdb_revisions.json). Keep source numbers and tabs intact. Mark illustrative examples as such. Do not silently substitute a newer implementation.
-4. Run the [build and checks](README.md#build-the-book) and look at the affected section in the reader and PDF. Include the result in your pull request. Do not commit rendered editions, environments, credentials or third-party books.
+4. Run the [build and checks](BUILDING.md) and look at the affected section in the reader and PDF. Include the result in your pull request. Do not commit rendered editions, environments, credentials or third-party books.
 
 Body text should explain the general principle and identify where the implementation simplifies it. Link primary papers rather than attaching copies. Use original examples and exercises, not assessment keys or confidential course material.
 
