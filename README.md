@@ -1,10 +1,12 @@
 <img src="site/reader/buzzdb.png" width="186" alt="BuzzDB">
 
-# BuzzBook: Database Systems Through Implementation
+# BuzzDB Book: Database Systems Through Implementation
 
 **Joy Arulraj** · Georgia Institute of Technology · Version 1.0.0 (2026-12-26)
 
-BuzzDB starts with a C++ program that adds up seven sales. Why put those records on pages? What happens when two transactions update the same page? Which changes survive a crash? BuzzBook follows those questions through the source of [BuzzDB](https://github.com/jarulraj/buzzdb), a teaching database that grows one implementation at a time.
+BuzzDB starts with a C++ program that adds up seven sales. Why put those records on pages? What happens when two transactions update the same page? Which changes survive a crash? This book follows those questions through the source of [BuzzDB](https://github.com/jarulraj/buzzdb), a teaching database that grows one implementation at a time.
+
+[Read online](https://jarulraj.github.io/buzzdb-book/) · [PDF](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.pdf) · [TokenSmith Markdown](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.tokensmith.md) · [Release and manifest](https://github.com/jarulraj/buzzdb-book/releases/tag/v1.0.0)
 
 [Prologue](chapters/prologue.md) · [Start with Chapter 1](chapters/chapter01/chapter.md) · [Chapter explorers](#chapter-explorers) · [Build the reader and PDF](#build-the-book) · [Contribute](CONTRIBUTING.md)
 
@@ -90,9 +92,9 @@ Open `site/public/index.html` directly in a browser. The reader, diagrams and do
 | Web reader | `site/public/index.html` |
 | Prologue | `site/public/prologue.html` |
 | Glossary and Index | `site/public/appendix.html` |
-| PDF with linked contents | `output/pdf/buzzbook.pdf` |
-| Markdown with section-aware search markers | `output/tokensmith/buzzbook.tokensmith.md` |
-| Chapter list, source hashes, download hashes and chunk counts | `output/tokensmith/buzzbook.manifest.json` |
+| PDF with linked contents | `output/pdf/buzzdb-book.pdf` |
+| Markdown with section-aware search markers | `output/tokensmith/buzzdb-book.tokensmith.md` |
+| Chapter list, source hashes, download hashes and chunk counts | `output/tokensmith/buzzdb-book.manifest.json` |
 
 The reader's downloads are copies of the same exports. For semantic search, use the marked Markdown rather than extracting text from the PDF. Treat marker IDs as local to that edition and record the manifest with the index.
 
@@ -124,6 +126,6 @@ The [chapter files](chapters/) are the source for every edition. [The contents](
 
 ## Citation and reuse
 
-Joy Arulraj. *BuzzBook: Database Systems Through Implementation*. Version 1.0.0 (2026-12-26). Cite the chapter and revision where relevant. See [CITATION.cff](CITATION.cff).
+Joy Arulraj. *BuzzDB Book: Database Systems Through Implementation*. Version 1.0.0 (2026-12-26). Cite the chapter and revision where relevant. See [CITATION.cff](CITATION.cff).
 
 Original text and illustrations: [CC BY 4.0](LICENSE). Software and code examples: [Apache 2.0](LICENSE-CODE). See [credits and exceptions](NOTICE) and the [icon licenses](site/reader/LUCIDE-LICENSE.txt).

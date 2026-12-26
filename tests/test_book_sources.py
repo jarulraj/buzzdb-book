@@ -183,7 +183,7 @@ class PageVersions(unittest.TestCase):
         self.assertEqual(chapter_reader.page_revision(self.a.name)[0], first)
         self.assertEqual(chapter_reader.page_revision(self.b.name)[0], self.git("rev-parse", "HEAD"))
         footer = chapter_reader.contribution_footer(self.a, "Recovery & restart", "recovery/")
-        self.assertIn("https://github.com/jarulraj/buzzbook/edit/main/chapter20.md", footer)
+        self.assertIn("https://github.com/jarulraj/buzzdb-book/edit/main/chapter20.md", footer)
         self.assertIn("/commits/main/chapter20.md", footer)
         self.assertIn(f"/blob/{first}/chapter20.md", footer)
         self.assertIn("title=Recovery+%26+restart", footer)

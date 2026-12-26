@@ -89,7 +89,7 @@ test("v033 distinguishes point routing from range routing on equality", () => {
 });
 
 const { BUZZDB_ROOT, QUIZ_ORACLES } = process.env;
-const temp = mkdtempSync(join(tmpdir(), "buzzbook-layout-"));
+const temp = mkdtempSync(join(tmpdir(), "buzzdb-book-layout-"));
 after(() => rmSync(temp, { recursive: true, force: true }));
 
 function compile(name, args, input) {

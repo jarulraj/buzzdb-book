@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "Please cite the book version dated 2026-12-26 and include the chapter revision when citing an example."
 version: "1.0.0"
-title: "BuzzBook: Database Systems Through Implementation"
+title: "BuzzDB Book: Database Systems Through Implementation"
 authors:
   - family-names: "Arulraj"
     given-names: "Joy"
@@ -11,7 +11,7 @@ license:
   - Apache-2.0
 preferred-citation:
   type: book
-  title: "BuzzBook: Database Systems Through Implementation"
+  title: "BuzzDB Book: Database Systems Through Implementation"
   authors:
     - family-names: "Arulraj"
       given-names: "Joy"

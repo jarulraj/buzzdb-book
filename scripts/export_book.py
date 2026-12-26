@@ -19,9 +19,9 @@ PROLOGUE = CHAPTERS / "prologue.md"
 APPENDIX = CHAPTERS / "appendix.md"
 OUTPUT_ROOT = ROOT / "output"
 GLOBAL_TOC_PATH = ROOT / "configs" / "global_toc.json"
-PDF_OUT = OUTPUT_ROOT / "pdf" / "buzzbook.pdf"
-TOKENSMITH_OUT = OUTPUT_ROOT / "tokensmith" / "buzzbook.tokensmith.md"
-MANIFEST_OUT = OUTPUT_ROOT / "tokensmith" / "buzzbook.manifest.json"
+PDF_OUT = OUTPUT_ROOT / "pdf" / "buzzdb-book.pdf"
+TOKENSMITH_OUT = OUTPUT_ROOT / "tokensmith" / "buzzdb-book.tokensmith.md"
+MANIFEST_OUT = OUTPUT_ROOT / "tokensmith" / "buzzdb-book.manifest.json"
 
 BOOK = json.loads(GLOBAL_TOC_PATH.read_text(encoding="utf-8"))
 BOOK_TITLE = BOOK["title"]
@@ -1569,7 +1569,7 @@ def file_sha256(path: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Export BuzzBook as a PDF and TokenSmith marker Markdown.")
+    parser = argparse.ArgumentParser(description="Export BuzzDB Book as a PDF and TokenSmith marker Markdown.")
     parser.add_argument("--chapters", default="all", help="Chapter selector: all, 1-15, or comma-separated numbers/ranges.")
     parser.add_argument("--title", default=BOOK_TITLE)
     parser.add_argument("--subtitle", default=BOOK_SUBTITLE)

@@ -1,4 +1,4 @@
-# Contributing to BuzzBook
+# Contributing to BuzzDB Book
 
 For a factual correction, include the chapter, section, page revision and an example that shows the problem. A few lines tracing a page ID, a counterexample or the exact BuzzDB line range are especially helpful.
 

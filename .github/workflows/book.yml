@@ -45,9 +45,9 @@ jobs:
         id: gate
         if: >-
           github.event_name == 'workflow_dispatch' &&
-          github.repository == 'jarulraj/buzzbook' &&
+          github.repository == 'jarulraj/buzzdb-book' &&
           github.event.repository.private == false &&
-          vars.BUZZBOOK_PUBLISH == 'true' &&
+          vars.BUZZDB_BOOK_PUBLISH == 'true' &&
           ((inputs.operation == 'pages' && github.ref == 'refs/heads/main') ||
            (inputs.operation == 'draft-release' && startsWith(github.ref, 'refs/tags/v')))
         run: echo "publish=true" >> "$GITHUB_OUTPUT"
@@ -94,6 +94,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --title "BuzzBook $GITHUB_REF_NAME" \
-            --generate-notes downloads/buzzbook.pdf downloads/buzzbook.tokensmith.md \
-            downloads/buzzbook.manifest.json
+            --verify-tag --draft --title "BuzzDB Book $GITHUB_REF_NAME" \
+            --generate-notes downloads/buzzdb-book.pdf downloads/buzzdb-book.tokensmith.md \
+            downloads/buzzdb-book.manifest.json

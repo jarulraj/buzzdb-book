@@ -1,12 +1,12 @@
 {
   "schema_version": "0.2.0",
-  "title": "BuzzBook",
+  "title": "BuzzDB Book",
   "subtitle": "Database Systems Through Implementation",
   "version": "1.0.0",
   "version_date": "2026-12-26",
   "author": "Joy Arulraj",
   "affiliation": "Georgia Institute of Technology",
-  "repository": "https://github.com/jarulraj/buzzbook",
+  "repository": "https://github.com/jarulraj/buzzdb-book",
   "parts": [
     {
       "title": "Part I: Foundations",
