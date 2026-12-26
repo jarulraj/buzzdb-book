@@ -253,11 +253,12 @@ def contribution_footer(source, label, web_path):
     )
 
 
-def reader_page(**fields):
+def reader_page(*, kicker="", **fields):
     template = Template((ASSETS / "chapter.html").read_text())
+    kicker_html = f'<a class="kicker" href="#top">{kicker}</a>' if kicker else ""
     title = (html.escape(BOOK["title"] + ": " + BOOK["subtitle"]) if fields["page"] == "contents"
              else fields["title"] + " &#183; " + html.escape(BOOK["title"]))
-    document = template.substitute(icons=(ASSETS / "icons.svg").read_text(),
+    document = template.substitute(icons=(ASSETS / "icons.svg").read_text(), kicker=kicker_html,
                                    page_title=title, author=html.escape(BOOK["author"]), **fields)
     return re.sub(r"@icon\((\w+)\)", lambda m: icon(m[1]), document)
 

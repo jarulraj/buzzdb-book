@@ -2,9 +2,19 @@
 
 # BuzzDB Book: Database Systems Through Implementation
 
-**Joy Arulraj** · Georgia Institute of Technology · ![Version 1.0.0 (2026-12-26)](https://img.shields.io/badge/Version-1.0.0%20%282026--12--26%29-08766b)
+**[Joy Arulraj](https://faculty.cc.gatech.edu/~jarulraj/)** · Georgia Institute of Technology
 
-We shall examine successive versions of [BuzzDB](https://github.com/jarulraj/buzzdb), a database system written in C++. To find out what an improvement accomplishes, it is useful to have the unimproved program at hand.
+![Version 1.0.0 (2026-12-26)](https://img.shields.io/badge/Version-1.0.0%20%282026--12--26%29-08766b)
+
+This book is concerned with the design and implementation of relational database systems. We shall study the subject by constructing one, called [BuzzDB](https://github.com/jarulraj/buzzdb), in C++. The book is divided into seven parts.
+
+- **[Part I: Foundations](https://jarulraj.github.io/buzzdb-book/#part-i-foundations).** We consider why a programmer who can read and write files should want a database system, and distinguish the logical description of data from its physical representation.
+- **[Part II: Storage Management](https://jarulraj.github.io/buzzdb-book/#part-ii-storage-management).** We examine how records are organized on secondary storage and which portions of a database it pays to keep in main memory.
+- **[Part III: Indexing](https://jarulraj.github.io/buzzdb-book/#part-iii-indexing).** We study auxiliary data structures that reduce the work required to find a record, and the additional work they entail when records are inserted, modified, or deleted.
+- **[Part IV: Query Execution](https://jarulraj.github.io/buzzdb-book/#part-iv-query-execution).** We construct programs for performing the operations of the relational algebra and consider how these programs may be combined to evaluate a query.
+- **[Part V: Logging and Recovery](https://jarulraj.github.io/buzzdb-book/#part-v-logging-and-recovery).** We determine what information must be recorded during the normal operation of a database system if it is to recover from a failure.
+- **[Part VI: Concurrency Control](https://jarulraj.github.io/buzzdb-book/#part-vi-concurrency-control).** We consider under what circumstances several transactions may proceed concurrently and still produce a result obtainable by executing them one at a time.
+- **[Part VII: Query Optimization](https://jarulraj.github.io/buzzdb-book/#part-vii-query-optimization).** A query ordinarily specifies what information is wanted. We consider how the database system can estimate the costs of alternative methods of obtaining it and choose among them.
 
 [Read online](https://jarulraj.github.io/buzzdb-book/) · [PDF](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.pdf) · [TokenSmith Markdown](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.tokensmith.md)
 

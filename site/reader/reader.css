@@ -139,6 +139,7 @@ article { max-width: calc(715px + var(--aside) + var(--gap)); margin: 0 auto; }
 .kicker { display: inline-flex; align-items: center; gap: 11px; margin: 0; color: var(--accent); font-size: 14px; }
 .kicker::before { content: ""; width: 30px; height: 2px; background: currentColor; }
 h1 { margin: 14px 0 0; font: bold 46px/1.12 var(--serif); text-wrap: balance; }
+.chapter-title h1:first-child { margin: 0; grid-column: 1; }
 .book-part { font: var(--size)/1.45 var(--serif); }
 .book-part + .book-part { margin-top: 1.9em; }
 .part-row, .book-row { display: flex; align-items: center; gap: 12px; }

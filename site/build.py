@@ -723,7 +723,7 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
     )
     entries = [entry for entry in book_entries(parts) if entry["chapter_id"] in generated]
     return chapter_reader.reader_page(
-        page="contents", root="", kicker=html.escape(export_book.BOOK_VERSION), title=html.escape(toc_data["title"]),
+        page="contents", root="", title=html.escape(toc_data["title"]),
         breadcrumbs='<a href="#top" aria-current="page">Contents</a>',
         actions='<a class="next" href="prologue.html" title="Prologue" aria-label="Prologue">@icon(ArrowRight)</a>',
         search="Search contents", sections=chapter_reader.book_outline(entries), body=info + prologue + "".join(body),
