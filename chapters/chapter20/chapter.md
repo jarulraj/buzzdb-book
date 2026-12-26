@@ -1,27 +1,33 @@
 # Chapter 20: Checkpointing and Restart Recovery
 
-A checkpoint saves a record of active transactions and dirty pages. Analysis can start there, even when Redo or Undo has to reach further back.
+A checkpoint gives Analysis a place to start. Does this entitle us to throw away the part of the log preceding the checkpoint?
 
-## The Problem: Unbounded Recovery Time
+We shall determine what information would otherwise have to be obtained by reading the log from the beginning and how to save it while transactions continue to run. We can then work out how far back each of the three passes of recovery must go. The answers need not agree.
 
-Somewhere near the front of the log is a reservation for a flight that landed six months ago. The passengers have long since collected their bags. Every time we restart this version of BuzzDB, it reads their reservation again.
+> #### What changed in BuzzDB?
+>
+> The [v061 restart procedure](../chapter19/chapter.md#ch19-recoverymanager-recover-1135-1162) reads the whole log. In v066 a [checkpoint](#ch20-recoverymanager-checkpoint-1589-1629) saves the transaction and dirty page tables. A small master record tells Analysis where to find the checkpoint. It does not tell Redo where to start.
+
+## How far back must recovery read?
+
+A reservation for a flight that landed six months ago is unlikely to require attention after today's failure. Yet the recovery procedure of Chapter 19 reads it at every restart.
 
 The reason is in the first few lines of [`recover` (Chapter 19, lines 1135-1162)](../chapter19/chapter.md#ch19-recoverymanager-recover-1135-1162). By the time Analysis gets to work, `log_manager.readAll()` has already brought the entire log into memory.
 
-### The Cost of a Full Log Scan
+### The cost of reading the log
 
 We could teach [`recover` (Chapter 19, lines 1144-1161)](../chapter19/chapter.md#ch19-recoverymanager-recover-1135-1162) to read a record at a time. That would save memory. We'd still have to decide where to start reading.
 
 Picking up at midnight, for instance, would miss a transaction that began at 11:58 p.m. and was still running when the server went down. Even a transaction that finished before midnight could have left a dirty page in the buffer pool. With no record of what was outstanding at midnight, Analysis has to go back to the beginning.
 
-```
-[Log Start] <--- Day 1 ---><--- Day 2 --->...<--- Day N ---> [Crash!]
-|_________________________ Analysis Scans This Entire History __________________________|
+```scheme route
+Beginning of log | Analysis | Crash
+First retained record | All later records | Reconstructed state
 ```
 
-The awkward thing about that old reservation is how much we know about it while the database is running. BuzzDB knows when the transaction ends. It knows when it writes the page back. Much of that bookkeeping lives only in memory, so after a crash we pay to reconstruct it.
+While the database is running, it knows which transactions remain active and which pages are dirty. If these two tables are lost at the crash, recovery has to infer their contents from the log.
 
-### The Goal: Bounding the Work
+### An estimate of the work
 
 How expensive is it to reconstruct a week's worth of history? Take a service that appends 2 GB an hour to its log and can read the file back at 200 MB/s. Using decimal units, the file grows to:
 
@@ -49,13 +55,11 @@ A service with a five-minute **recovery time objective (RTO)** would still be re
 
 A database generates 2 GB of log data per hour. If the system crashes after running for one week without a checkpoint, and the disk can be scanned at 200 MB/s, what is the minimum time the Analysis phase will take? Why is this a problem for a service with a 5-minute recovery time objective (RTO)?
 
-## The Checkpoint Solution
+## Checkpoints
 
 Midnight would do nicely as a starting point if we could leave the recovery manager two lists: the transactions still running then and the pages that might still need writing. BuzzDB already keeps both lists. The **active transaction table** tells us, among other things, where to pick up the trail of our 11:58 transaction. The **dirty page table** tells us how far back the missing updates might go.
 
-A **checkpoint** records that information in the log. Getting it there takes time, and bookings keep coming in while we write. The interesting part of the implementation is how it accounts for those few intervening moments.
-
-Source excerpts:
+A **checkpoint** makes this information available after a failure. It takes time to record the two lists. We must account also for the work done during that time.
 
 #### `LogRecordType` in `66-buzzdb.cpp:687-698` <a id="ch20-logrecordtype-687-698"></a>
 
@@ -128,7 +132,7 @@ The MasterRecord struct and the function to read it from a file. This record pro
 885	}
 ```
 
-### What is a Checkpoint?
+### Information to retain
 
 At its core, a checkpoint is a snapshot of the two most critical pieces of state needed for recovery: the Active Transaction Table (ATT) and the Dirty Page Table (DPT). The ATT tells the recovery manager which transactions were in-flight—started but not yet committed or aborted—at the time of the checkpoint. These are the transactions that might need to be undone. The DPT lists all the pages in the buffer pool that contained modifications not yet written to disk. These are the pages that might need their changes redone.
 
@@ -136,48 +140,40 @@ To implement this, BuzzDB introduces two new types of log records to delineate t
 
 A `BEGIN_CHECKPOINT` record simply marks the start of the checkpointing procedure. The real substance is carried by the `END_CHECKPOINT` record. When the checkpointing process completes, it writes an `END_CHECKPOINT` record that contains a full copy of the ATT and DPT as they existed when the checkpoint began. The [`LogRecord` (lines 722-735)](#ch20-logrecord-722-736) structure in BuzzDB is expanded to accommodate this payload.
 
-When the recovery manager encounters an `END_CHECKPOINT` record, it doesn't need to derive the ATT and DPT by scanning prior records. It can simply load the `checkpoint_att` and `checkpoint_dpt` directly from the log record. This provides an authoritative starting point for the subsequent phases of recovery.
+When the recovery manager encounters an `END_CHECKPOINT` record, it doesn't need to derive the ATT and DPT by scanning prior records. It can load the `checkpoint_att` and `checkpoint_dpt` directly from the log record. This provides an authoritative starting point for the subsequent phases of recovery.
 
-Let's trace a small example. Consider the following sequence of events:
+Consider the following sequence of events:
 
-1.  **LSN 100:** Transaction T1 begins.
-2.  **LSN 110:** Transaction T2 begins.
-3.  **LSN 120:** T1 modifies page P10. The DPT now contains `{P10: recLSN=120}`. The ATT is `{T1: lastLSN=120, T2: lastLSN=110}`.
-4.  **LSN 130:** T2 modifies page P20. The DPT is now `{P10: recLSN=120, P20: recLSN=130}`. The ATT is `{T1: lastLSN=120, T2: lastLSN=130}`.
-5.  **LSN 140:** T1 commits. T1 is removed from the ATT.
-6.  **LSN 150:** The system decides to take a checkpoint and writes a `BEGIN_CHECKPOINT` record to the log.
-7.  The checkpointing process captures the current state:
-    *   Active Transaction Table (ATT): `{T2: lastLSN=130}`
-    *   Dirty Page Table (DPT): `{P10: recLSN=120, P20: recLSN=130}`
-8.  **LSN 160:** While the checkpoint is being assembled, a new transaction T3 begins. The live ATT is now `{T2: lastLSN=130, T3: lastLSN=160}`.
-9.  **LSN 170:** The checkpoint process finishes and writes an `END_CHECKPOINT` record to the log. This record contains the ATT and DPT from step 7.
+1. **LSN 100:** Transaction T1 begins.
+2. **LSN 110:** Transaction T2 begins.
+3. **LSN 120:** T1 modifies page P10. The DPT now contains `{P10: recLSN=120}`. The ATT is `{T1: lastLSN=120, T2: lastLSN=110}`.
+4. **LSN 130:** T2 modifies page P20. The DPT is now `{P10: recLSN=120, P20: recLSN=130}`. The ATT is `{T1: lastLSN=120, T2: lastLSN=130}`.
+5. **LSN 140:** T1 commits. T1 is removed from the ATT.
+6. **LSN 150:** The system decides to take a checkpoint and writes a `BEGIN_CHECKPOINT` record to the log.
+7. The checkpointing process captures the current state:
+    * Active Transaction Table (ATT): `{T2: lastLSN=130}`
+    * Dirty Page Table (DPT): `{P10: recLSN=120, P20: recLSN=130}`
+8. **LSN 160:** While the checkpoint is being assembled, a new transaction T3 begins. The live ATT is now `{T2: lastLSN=130, T3: lastLSN=160}`.
+9. **LSN 170:** The checkpoint process finishes and writes an `END_CHECKPOINT` record to the log. This record contains the ATT and DPT from step 7.
 
-If the system crashes immediately after LSN 170, the recovery manager can start its work at the checkpoint. It reads the `END_CHECKPOINT` record and instantly knows that T2 was active and pages P10 and P20 were dirty. It does not need to process LSNs 100 through 140 to figure this out. The checkpoint has successfully bounded the work required for recovery analysis.
+Suppose the checkpoint has been published before the crash. The checkpoint names T2, but the analysis scan must also account for T3 at 160. The snapshot in the end record cannot by itself give the state at 170. This example permits an interleaving to illustrate the merge; v066 writes the two checkpoint records in one procedure.
 
-### The Master Record: Finding the Last Checkpoint
+### The master record
 
-A checkpoint is useless if you can't find it. If the recovery manager still has to scan a terabyte-sized log file from the end just to locate the last `END_CHECKPOINT` record, we haven't solved the performance problem. The system needs a direct pointer to the starting line.
-
-This is the role of the **Master Record**. Think of it as a bookmark for the most recent checkpoint the database has *published*. We put the bookmark at the beginning of the checkpoint, but we don't move it there until we've finished writing the end.
+The **master record** identifies the beginning of the most recently published checkpoint. Writing a begin record is not publication. An incomplete checkpoint must not displace the previous choice.
 
 In BuzzDB, this is managed by the `MasterRecord` struct and the [`readMasterRecordFile` (lines 863-872)](#ch20-masterrecord-readmasterrecordfil-863-885) function.
 
 The `MasterRecord` stores two crucial pieces of information: the `checkpoint_begin_lsn` and the `checkpoint_begin_offset`. The LSN is the logical sequence number, while the offset is the physical byte position within the log file. Using the offset allows the system to perform a direct file `seek`, jumping immediately to the correct location without reading any intermediate data.
 
-The relationship between the master record and the log file is simple but powerful:
+For example, suppose the beginning of the checkpoint has LSN 150 and begins at byte 81920. The byte position locates the record. Its type and LSN allow the reader to check what it found.
 
-```
-  buzzdb.master         buzzdb.log
-+-----------------+     +------------------------------------+
-| LSN: 150        | --> | ...                                |
-| Offset: 81920   |     | LSN 150: BEGIN_CHECKPOINT          |
-+-----------------+     | ... (other log records)            |
-                        | LSN 170: END_CHECKPOINT ATT{...}   |
-                        | ...                                |
-                        +------------------------------------+
+```scheme route
+buzzdb.master | BEGIN_CHECKPOINT | END_CHECKPOINT
+Byte 81920 | LSN 150 | LSN 170: ATT and DPT
 ```
 
-When the database restarts, the very first thing the recovery manager does is call `readMasterRecordFile()`. This gives it the exact LSN and file offset of the last `BEGIN_CHECKPOINT` record. From there, it can begin scanning the log forward to find the corresponding `END_CHECKPOINT` and start the recovery process.
+A later truncation can change the byte position without changing the LSN.
 
 The update protocol for the master record is critical to correctness. The database management system updates the master record file only *after* the `END_CHECKPOINT` record has been successfully flushed to the log on disk. This ordering ensures atomicity from a recovery perspective. If the system crashes after writing `END_CHECKPOINT` but before updating the master record, no harm is done. The master record will still point to the *previous* valid checkpoint. The incomplete new checkpoint will be effectively ignored during recovery, and the system will safely recover from the older, known-good state.
 
@@ -190,13 +186,13 @@ While simple to reason about, this approach is impractical for almost any real-w
 To solve this, modern database systems, including BuzzDB, use a technique called a **fuzzy checkpoint**. The "fuzziness" comes from the fact that the system does not stop while the checkpoint is in progress. Transactions continue to start, execute, and commit. Pages continue to be modified in the buffer pool.
 
 The process for a fuzzy checkpoint, as implied by BuzzDB's design, is as follows:
-1.  The checkpointing process is triggered (e.g., by a timer or when the log reaches a certain size).
-2.  It immediately writes a `BEGIN_CHECKPOINT` record to the log.
-3.  It then captures a snapshot of the current Active Transaction Table and Dirty Page Table.
-4.  After capturing this state, it writes an `END_CHECKPOINT` record to the log, embedding the captured ATT and DPT snapshots within it.
-5.  Finally, after the `END_CHECKPOINT` record is durable on disk, it updates the master record to point to the `BEGIN_CHECKPOINT` LSN.
+1. The checkpointing process is triggered (e.g., by a timer or when the log reaches a certain size).
+2. It immediately writes a `BEGIN_CHECKPOINT` record to the log.
+3. It then captures a snapshot of the current Active Transaction Table and Dirty Page Table.
+4. After capturing this state, it writes an `END_CHECKPOINT` record to the log, embedding the captured ATT and DPT snapshots within it.
+5. Finally, after the `END_CHECKPOINT` record is durable on disk, it updates the master record to point to the `BEGIN_CHECKPOINT` LSN.
 
-The key insight is that the state recorded in `END_CHECKPOINT` is a snapshot of the system as it was at the time of `BEGIN_CHECKPOINT`. In the interval between these two log records, the system's state has continued to change. A new transaction might have started and committed. A page that was dirty at the start of the checkpoint might have been flushed to disk by the buffer manager's normal background writing.
+The state recorded in `END_CHECKPOINT` is a snapshot of the system as it was at the time of `BEGIN_CHECKPOINT`. In the interval between these two log records, the system's state has continued to change. A new transaction might have started and committed. A page that was dirty at the start of the checkpoint might have been flushed to disk by the buffer manager's normal background writing.
 
 This is perfectly acceptable. The checkpoint's purpose is not to create a perfectly consistent snapshot of the database on disk, but to establish a conservative starting point for recovery. The recovery algorithm understands that the ATT and DPT in the checkpoint are slightly stale and uses them to determine the oldest point in the log that must be examined. For example, the Redo phase of recovery must start from the oldest `recLSN` found in the checkpoint's DPT to ensure that no logged update to a dirty page is missed. The fuzzy checkpoint allows the system to bound recovery work without ever sacrificing availability.
 
@@ -210,25 +206,21 @@ The trade-offs between the two approaches are stark:
 | **Recovery Logic Complexity** | Simple. Recovery can begin scanning directly from the checkpoint record. | More complex. Recovery must analyze the ATT and DPT to find the true starting point for the Redo pass. |
 | **Practicality** | Impractical for most production online transaction processing (OLTP) systems. | The standard, accepted practice in modern high-performance database systems. |
 
-BuzzDB's use of `BEGIN_CHECKPOINT` and `END_CHECKPOINT` records, with the latter containing full ATT and DPT snapshots, is a clear implementation of the fuzzy checkpointing strategy. This design choice prioritizes system availability and performance, accepting a modest increase in the complexity of the recovery logic as a necessary and worthwhile trade-off. With this mechanism in place, BuzzDB can run for extended periods, generating a massive log, confident that in the event of a crash, it can restart quickly by jumping straight to the last known checkpoint.
+BuzzDB's use of `BEGIN_CHECKPOINT` and `END_CHECKPOINT` records, with the latter containing full ATT and DPT snapshots, is a clear implementation of the fuzzy checkpointing strategy. This design choice prioritizes system availability and performance, accepting a modest increase in the complexity of the recovery logic as a necessary and worthwhile trade-off. With this mechanism in place, BuzzDB can run for extended periods, generating a large log, confident that in the event of a crash, it can restart quickly by jumping straight to the last known checkpoint.
 
 ---
 
 #### Check Your Understanding
 
-1.  **Master Record Safety:** Why is the master record updated only *after* the `END_CHECKPOINT` record is durable on disk? What specific failure scenario does this prevent?
-2.  **Recovery Start Point:** A fuzzy checkpoint is taken. The `END_CHECKPOINT` record contains an ATT with one transaction, T1, whose `lastLSN` is 500. The DPT contains one page, P5, whose `recLSN` is 450. After a crash, from which LSN must the recovery process's Analysis pass begin its scan? Why?
-3.  **Concurrent Transactions:** A new transaction, T_new, starts *after* the `BEGIN_CHECKPOINT` record is written but commits *before* the `END_CHECKPOINT` record is written. Will T_new appear in the checkpoint's Active Transaction Table? Why or why not? Does its absence pose a problem for recovery?
+1. **Master Record Safety:** Why is the master record updated only *after* the `END_CHECKPOINT` record is durable on disk? What specific failure scenario does this prevent?
+2. **Recovery Start Point:** A fuzzy checkpoint is taken. The `END_CHECKPOINT` record contains an ATT with one transaction, T1, whose `lastLSN` is 500. The DPT contains one page, P5, whose `recLSN` is 450. After a crash, from which LSN must the recovery process's Analysis pass begin its scan? Why?
+3. **Concurrent Transactions:** A new transaction, T_new, starts *after* the `BEGIN_CHECKPOINT` record is written but commits *before* the `END_CHECKPOINT` record is written. Will T_new appear in the checkpoint's Active Transaction Table? Why or why not? Does its absence pose a problem for recovery?
 
-## Implementing Checkpointing in BuzzDB
+## The checkpoint procedure in BuzzDB
 
-The theoretical goal of a checkpoint is simple: create a recovery starting line so the system doesn't have to re-read the entire history of the database from the dawn of time. This sounds straightforward, like taking a photograph. But how do you photograph a running system? A database is in constant motion, with transactions beginning, committing, and aborting, while the buffer manager shuffles pages between memory and disk. If we were to pause all database activity to take a perfectly sharp, instantaneous snapshot, performance would plummet. Users expect the database to be available; they don't want to wait for periodic internal bookkeeping.
+Suppose a transaction makes its first change after we have copied the list of transactions but before we finish writing the checkpoint. The copy omits the transaction. If Analysis began after the end of the checkpoint it could miss the change altogether.
 
-The challenge, then, is to record a consistent and useful summary of the system's state *while it continues to process transactions*. This is the essence of a "fuzzy" checkpoint, the approach implemented by BuzzDB and most modern database systems. A fuzzy checkpoint doesn't represent a single moment in time. Instead, it captures the state of active transactions and dirty buffer pool pages over a short interval. While the checkpoint is in progress, other transactions can continue their work. The resulting checkpoint record contains enough information to establish a boundary for recovery, effectively saying, "To recover from a crash, you definitely don't need to look at any log records before this point, because I've summarized everything you need to know."
-
-In this section, we will dissect the `RecoveryManager::checkpoint` method in BuzzDB to see exactly how this process works. We will trace the flow from capturing the runtime state of transactions and dirty pages, to writing that state into special log records, and finally, to reaping the primary benefit of this work: truncating the log to reclaim disk space. This journey will take us from a high-level recovery concept to the concrete lines of C++ that make it a reality.
-
-Source excerpts:
+A **fuzzy checkpoint** permits this overlap. The position from which we resume reading must be early enough to include changes not represented in the saved tables. The position we advertise as a usable checkpoint must refer to one whose records have been written. These requirements account for much of the order of operations in `RecoveryManager::checkpoint`.
 
 #### `RecoveryManager::checkpoint` in `66-buzzdb.cpp:1589-1629` <a id="ch20-recoverymanager-checkpoint-1589-1629"></a>
 
@@ -300,7 +292,7 @@ The refactored RecoveryManager state, which now uses a map of RuntimeTxnState st
 
 #### `LogManager::truncateBefore` in `66-buzzdb.cpp:1031-1075` <a id="ch20-logmanager-truncatebefore-1031-1075"></a>
 
-The implementation of log truncation, a key benefit of checkpointing. It rewrites the log file to discard records that are no longer needed for recovery.
+The implementation of log truncation, a benefit of checkpointing. It rewrites the log file to discard records that are no longer needed for recovery.
 
 ```cpp {1040-1041,1044,1059,1073}
 1031	    size_t truncateBefore(LSN keep_lsn) {
@@ -345,9 +337,9 @@ The implementation of log truncation, a key benefit of checkpointing. It rewrite
 
 ### Taking a Snapshot of Runtime State
 
-The first task of any checkpoint is to gather information. The recovery manager needs to know two things to establish a recovery baseline: which transactions were running at the start of the checkpoint, and which data pages in memory were "dirty" (i.e., modified but not yet written back to disk). This information is captured in two data structures: the Active Transaction Table (ATT) and the Dirty Page Table (DPT).
+We want the positions at which work may have to be resumed, not copies of the modified pages.
 
-Let's examine how BuzzDB's `RecoveryManager` constructs this snapshot. The core state it needs to inspect is held in two member variables (see [`RecoveryManager members`, lines 1353-1354](#ch20-recoverymanager-members-1342-1354)).
+Consider how BuzzDB's `RecoveryManager` constructs this snapshot. The core state it needs to inspect is held in two member variables (see [`RecoveryManager members`, lines 1353-1354](#ch20-recoverymanager-members-1342-1354)).
 
 The `runtime_txns` map is the system's directory of all currently active transactions. It maps a transaction ID to a `RuntimeTxnState` struct, which contains, among other things, the Log Sequence Number (LSN) of the last log record written by that transaction. The `dirty_page_table` tracks every page in the buffer pool that has been modified; it maps a page ID to the LSN of the *first* log record that caused the page to become dirty. This LSN is called the recovery LSN, or `recLSN`.
 
@@ -357,21 +349,21 @@ The logic is direct and clear. The code initializes an `END_CHECKPOINT` log reco
 
 After building the ATT, the method performs a simple copy of the `dirty_page_table` into the log record's `checkpoint_dpt`. This captures the complete set of dirty pages and their corresponding `recLSN`s at that moment. The `recLSN` for a page is the oldest log record that must be replayed to restore that page's state if a crash occurs before it is flushed to disk.
 
-It's worth noting the design of `runtime_txns`. By using a `std::map`, BuzzDB's recovery manager is equipped to handle any number of concurrent transactions. An earlier, simpler design might have only tracked a single active transaction at a time. While easier to implement, such a design would fundamentally limit the database to serial execution. The move to a map of transaction states is a crucial step toward supporting concurrency. The checkpointing logic gracefully adapts to this; the `for` loop works just as well for zero, one, or one hundred active transactions, demonstrating how a well-chosen data structure can make complex operations more general and robust.
+It's worth noting the design of `runtime_txns`. By using a `std::map`, BuzzDB's recovery manager is equipped to handle any number of concurrent transactions. An earlier, simpler design might have only tracked a single active transaction at a time. While easier to implement, such a design would fundamentally limit the database to serial execution. The move to a map of transaction states is a step toward supporting concurrency. The checkpointing logic gracefully adapts to this; the `for` loop works just as well for zero, one, or one hundred active transactions, demonstrating how a well-chosen data structure can make complex operations more general and robust.
 
 With the ATT and DPT captured in a temporary `LogRecord` object, the recovery manager has its snapshot. The next step is to write this information durably to the log file.
 
-### Writing the Checkpoint Records
+### Writing the checkpoint records
 
 Capturing the runtime state is only half the battle. For a checkpoint to be useful, its contents must be written to the log on stable storage, and the system must record its location. This process involves a carefully orchestrated sequence of writes designed to guarantee correctness even if a crash occurs mid-checkpoint.
 
 The `checkpoint` method in BuzzDB follows a strict protocol:
 
-1.  **Write and force `<BEGIN_CHECKPOINT>`:** A special marker record is appended to the log to signify the start of the checkpointing process. This record is immediately forced to disk.
-2.  **Write and force `<END_CHECKPOINT>`:** The log record containing the ATT and DPT snapshot is appended to the log and forced to disk.
-3.  **Update the Master Record:** Publish the LSN and byte offset of the `<BEGIN_CHECKPOINT>` record.
+1. **Write and force `<BEGIN_CHECKPOINT>`:** A special marker record is appended to the log to signify the start of the checkpointing process. This record is immediately forced to disk.
+2. **Write and force `<END_CHECKPOINT>`:** The log record containing the ATT and DPT snapshot is appended to the log and forced to disk.
+3. **Update the Master Record:** Publish the LSN and byte offset of the `<BEGIN_CHECKPOINT>` record.
 
-Let's trace this sequence in the BuzzDB source code and understand the role of each step (see [`checkpoint`, lines 1590-1612](#ch20-recoverymanager-checkpoint-1589-1629)).
+Trace this sequence in the BuzzDB source code and understand the role of each step (see [`checkpoint`, lines 1590-1612](#ch20-recoverymanager-checkpoint-1589-1629)).
 
 The process begins by appending a `BEGIN_CHECKPOINT` record. Keep an eye on its address. That's where we'd like Analysis to start on the next restart. How will the recovery manager find it? We could make it hunt backward through the log, but we've gone to the trouble of keeping a bookmark.
 
@@ -382,53 +374,59 @@ Next we append `END_CHECKPOINT`, carrying the ATT and DPT, and call `forceLogUpT
 Only `log_manager.writeMasterRecord(begin_lsn)` publishes the new starting point. The master record gives us both the LSN and the byte offset. On restart we seek to the offset, check that we've landed on the expected `BEGIN_CHECKPOINT`, and read *forward* from there. Without a published checkpoint we start at the beginning of the log.
 
 The ordering here is paramount. Why update the master record last? Consider a crash occurring at different points:
-*   **Crash before `END_CHECKPOINT` is forced:** The log contains a `BEGIN_CHECKPOINT` but no matching `END_CHECKPOINT`. The master record still points to the *previous* successful checkpoint. On restart, recovery will correctly ignore the incomplete checkpoint and start from the older, valid one. No harm is done, aside from slightly more work during recovery.
-*   **Crash after forcing `END_CHECKPOINT` but before publishing the new master record:** We still start at the older checkpoint. The forward scan can encounter the new pair, but finding its end in the log isn't what selects our starting point.
-*   **Crash if `writeMasterRecord` happened *before* `END_CHECKPOINT` was forced:** This would be disastrous. The master record would point to `begin_lsn`, but the corresponding `END_CHECKPOINT` record with the vital ATT/DPT information might not be on disk. The recovery manager would jump to a checkpoint that doesn't exist, leading to system failure.
+* **Crash before `END_CHECKPOINT` is forced:** The log contains a `BEGIN_CHECKPOINT` but no matching `END_CHECKPOINT`. The master record still points to the *previous* successful checkpoint. On restart, recovery will correctly ignore the incomplete checkpoint and start from the older, valid one. No harm is done, aside from slightly more work during recovery.
+* **Crash after forcing `END_CHECKPOINT` but before publishing the new master record:** We still start at the older checkpoint. The forward scan can encounter the new pair, but finding its end in the log isn't what selects our starting point.
+* **Crash if `writeMasterRecord` happened *before* `END_CHECKPOINT` was forced:** This would be disastrous. The master record would point to `begin_lsn`, but the corresponding `END_CHECKPOINT` record with the vital ATT/DPT information might not be on disk. The recovery manager would jump to a checkpoint that doesn't exist, leading to system failure.
 
 Publishing last keeps us from deliberately pointing at an unfinished checkpoint. As with the root in shadow paging, we also need a reliable way to store the bookmark itself.
 
-#### A Worked Example
+#### An example with active transactions
 
-To make this concrete, let's trace a checkpoint in a running system.
+Trace a checkpoint in a running system.
 
 Suppose the log is currently at LSN 519. Two transactions are active:
-*   Transaction T101, whose last log record was at LSN 498.
-*   Transaction T102, whose last log record was at LSN 515.
+* Transaction T101, whose last log record was at LSN 498.
+* Transaction T102, whose last log record was at LSN 515.
 
 The buffer pool contains two dirty pages:
-*   Page P3, which was first modified by the operation recorded at LSN 480 (`recLSN = 480`).
-*   Page P9, which was first modified by the operation recorded at LSN 510 (`recLSN = 510`).
+* Page P3, which was first modified by the operation recorded at LSN 480 (`recLSN = 480`).
+* Page P9, which was first modified by the operation recorded at LSN 510 (`recLSN = 510`).
 
 The `RecoveryManager`'s state looks like this:
-*   `runtime_txns`: `{ 101: {last_lsn: 498, ...}, 102: {last_lsn: 515, ...} }`
-*   `dirty_page_table`: `{ 3: 480, 9: 510 }`
+* `runtime_txns`: `{ 101: {last_lsn: 498, ...}, 102: {last_lsn: 515, ...} }`
+* `dirty_page_table`: `{ 3: 480, 9: 510 }`
 
 Now, a checkpoint is triggered.
 
-1.  **BEGIN_CHECKPOINT:** A `BEGIN_CHECKPOINT` record is created and appended to the log. It is assigned the next available LSN, 520. The log manager writes and forces this record to disk.
+1. **BEGIN_CHECKPOINT:** A `BEGIN_CHECKPOINT` record is created and appended to the log. It is assigned the next available LSN, 520. The log manager writes and forces this record to disk.
 
     `LSN 520: BEGIN_CHECKPOINT txn_id=0`
 
-2.  **Snapshot State:** The `checkpoint` method iterates through `runtime_txns` and copies `dirty_page_table` to build the payload for the `END_CHECKPOINT` record.
+2. **Snapshot State:** The `checkpoint` method iterates through `runtime_txns` and copies `dirty_page_table` to build the payload for the `END_CHECKPOINT` record.
 
-3.  **END_CHECKPOINT:** The `END_CHECKPOINT` record is created, populated, and appended to the log. It is assigned LSN 521. BuzzDB's log records are text-based; the serialized record would look something like this:
+3. **END_CHECKPOINT:** The `END_CHECKPOINT` record is created, populated, and appended to the log. It is assigned LSN 521. BuzzDB's log records are text-based; the serialized record would look something like this:
 
     `LSN 521: END_CHECKPOINT txn_id=0 att={101:{status:RUNNING, last_lsn:498}, 102:{status:RUNNING, last_lsn:515}} dpt={3:480, 9:510}`
 
     The log manager writes and forces this record to disk.
 
-4.  **Update Master Record:** We pass 520 to `writeMasterRecord`. It records both LSN 520 and the byte offset where that record begins.
+4. **Update Master Record:** We pass 520 to `writeMasterRecord`. It records both LSN 520 and the byte offset where that record begins.
 
 The checkpoint is now complete. If the system crashes and restarts, the recovery manager will first read the master record, see LSN 520, and begin its scan of the log from that point, armed with the knowledge that T101 and T102 were active and P3 and P9 were dirty.
 
-### The Payoff: Log Truncation
+> #### True or false?
+>
+> In v066, forcing the begin-checkpoint record immediately makes it the starting point named by the master record.
+>
+> **False.** The old pointer remains in force until the end record has been forced and the new pointer written.
 
-We've now seen the significant work involved in taking a checkpoint. What is the primary reward for this effort? The ability to reclaim disk space by truncating the log.
+### When can the log be shortened?
 
-As a database runs, its log file grows continuously. Without a mechanism to prune it, the log would eventually consume all available disk space. Checkpointing provides the necessary information to determine which parts of the log are no longer needed for recovery. Any log record older than the information required by the most recent checkpoint is obsolete. Specifically, the system needs to preserve the log from the oldest point required by any active transaction or any dirty page. This point is determined by finding the minimum of all `last_lsn` values in the ATT and all `recLSN` values in the DPT. Any log record with an LSN smaller than this minimum can be safely discarded.
+Being able to start Analysis at record 1000 is insufficient grounds for throwing away record 999. An entry in a saved table may direct us to it. So may a link in the log of a transaction that is still active.
 
-BuzzDB implements a simplified, more conservative version of this logic. Let's look at the code in [`checkpoint()` (lines 1605-1609)](#ch20-recoverymanager-checkpoint-1589-1629) that handles truncation.
+To discard a prefix of the log we need a lower bound on *all* the records still required. Here we consider only restart recovery, not the reconstruction of a lost disk from an old backup.
+
+BuzzDB implements a simplified, more conservative version of this logic. Consider the code in [`checkpoint()` (lines 1605-1609)](#ch20-recoverymanager-checkpoint-1589-1629) that handles truncation.
 
 The condition is strict: BuzzDB will only truncate the log if, at the time of the checkpoint, the Active Transaction Table and the Dirty Page Table were both empty. This represents a moment of system quiescence—no transactions were running and all modified pages had been flushed to disk. If this ideal state is achieved, the system knows that *none* of the log history prior to this checkpoint is needed for recovery. It can safely truncate everything before the `BEGIN_CHECKPOINT` record of the current checkpoint.
 
@@ -450,44 +448,40 @@ for (auto& record : records) {
 // Rewrite the log file using only kept_records
 ```
 
-This function reads the entire log file into memory, iterates through the records, and builds a new list containing only the records with an LSN greater than or equal to the `keep_lsn` (which, in this case, is the `begin_lsn` of the checkpoint). It then completely overwrites the old log file with this new, shorter version. While effective, this read-everything-rewrite-everything approach can be slow for very large logs. Production databases often use more sophisticated techniques, such as a circular log buffer that overwrites the oldest records in place, but BuzzDB's implementation is simple, correct, and easy to understand.
+This function reads the entire log file into memory, iterates through the records, and builds a new list containing only the records with an LSN greater than or equal to the `keep_lsn` (which, in this case, is the `begin_lsn` of the checkpoint). It then completely overwrites the old log file with this new, shorter version. While effective, this read-everything-rewrite-everything approach can be slow for large logs. Production databases often use more sophisticated techniques, such as a circular log buffer that overwrites the oldest records in place, but BuzzDB's implementation is simple, correct, and easy to understand.
 
-The checkpoint, therefore, is not just a tool for faster recovery, but a critical component of long-term database operation, enabling the system to manage its own disk footprint and run indefinitely without being overwhelmed by its own history.
+The checkpoint, therefore, is not just a tool for faster recovery, but a component of long-term database operation, enabling the system to manage its own disk footprint and run indefinitely without being overwhelmed by its own history.
 
 #### Check Your Understanding
 
-1.  **Correct but Conservative:** In the `checkpoint` method, the log is truncated only if both the ATT and DPT in the checkpoint record are empty. Why is this condition correct, but also overly conservative?
-2.  **Aggressive Truncation:** Based on the principles of recovery, what is the true, most aggressive condition for truncation? Describe the calculation that would allow the system to truncate the maximum amount of the log safely.
+1. **Correct but Conservative:** In the `checkpoint` method, the log is truncated only if both the ATT and DPT in the checkpoint record are empty. Why is this condition correct, but also overly conservative?
+2. **Aggressive Truncation:** Based on the principles of recovery, what is the true, most aggressive condition for truncation? Describe the calculation that would allow the system to truncate the maximum amount of the log safely.
 
 <details>
   <summary>Answer</summary>
 
-1.  **Why it's correct:** The condition is correct because if the ATT and DPT are both empty, it signifies that at the moment of the checkpoint, there were no running transactions that might need to be rolled back and no dirty pages in the buffer pool that might need their changes re-applied. Therefore, the entire log history prior to this checkpoint is irrelevant for recovering from a future crash. Truncating all records before the `BEGIN_CHECKPOINT` is completely safe.
+1. **Why it's correct:** The condition is correct because if the ATT and DPT are both empty, it signifies that at the moment of the checkpoint, there were no running transactions that might need to be rolled back and no dirty pages in the buffer pool that might need their changes re-applied. Therefore, the entire log history prior to this checkpoint is irrelevant for recovering from a future crash. Truncating all records before the `BEGIN_CHECKPOINT` is completely safe.
 
     **Why it's conservative:** This condition is conservative because it forgoes many safe opportunities to truncate the log. A busy database may rarely, if ever, reach a state with zero active transactions and zero dirty pages. Consider a system with a long-running analytical transaction and several dirty pages. Even if the oldest required log record is at LSN 1,000,000, BuzzDB will not truncate any part of the log—even records from 1 to 999,999—because the ATT and DPT are not empty. It waits for a perfect state of quiescence that may never arrive.
 
-2.  **The most aggressive condition:** The true boundary for log truncation is the oldest LSN that might be needed for either the Redo or Undo phases of recovery. This is often called `minRecLSN`. It can be calculated as follows:
-    *   First, find the minimum `recLSN` among all pages listed in the checkpoint's Dirty Page Table. Let's call this `min_dpt_recLSN`. This is the LSN of the oldest log record needed for the Redo pass.
-    *   Second, find the minimum `last_lsn` (or more accurately, the `begin_lsn` of the transaction) among all transactions in the Active Transaction Table. Let's call this `min_att_lsn`. This represents the starting point of the oldest transaction that might need to be undone.
-    *   The true truncation point, `minRecLSN`, is the minimum of these two values: `minRecLSN = min(min_dpt_recLSN, min_att_lsn)`.
+2. **The most aggressive condition:** The true boundary for log truncation is the oldest LSN that might be needed for either the Redo or Undo phases of recovery. This is often called `minRecLSN`. It can be calculated as follows:
+    * First, find the minimum `recLSN` among all pages listed in the checkpoint's Dirty Page Table. Call this `min_dpt_recLSN`. This is the LSN of the oldest log record needed for the Redo pass.
+    * Second, find the minimum `last_lsn` (or more accurately, the `begin_lsn` of the transaction) among all transactions in the Active Transaction Table. Call this `min_att_lsn`. This represents the starting point of the oldest transaction that might need to be undone.
+    * The true truncation point, `minRecLSN`, is the minimum of these two values: `minRecLSN = min(min_dpt_recLSN, min_att_lsn)`.
 
     Any log record with an LSN less than `minRecLSN` can be safely discarded. An implementation using this logic would calculate `minRecLSN` from the ATT and DPT and then call `log_manager.truncateBefore(minRecLSN)`, allowing it to reclaim space far more frequently and effectively than BuzzDB's current implementation.
 
 </details>
 
-## Restart Recovery with Checkpoints
+## Restart from a checkpoint
 
-In our initial implementation of ARIES, a system crash triggered a recovery process with a simple, brute-force starting point: the very beginning of the write-ahead log. For a database that has only been running for a few minutes, this is perfectly acceptable. The log is small, and reading it from start to finish is a quick operation. But what happens when the database has been running continuously for weeks or months? The log file could grow to be gigabytes, or even terabytes, in size. A recovery that requires reading and processing this entire history could take hours, translating directly into unacceptable downtime for users.
+A checkpoint changes the initial information available to Analysis. It does not change the answer recovery is supposed to give. This suggests a test: recover two copies of the same damaged file, one by reading the full log and one using a checkpoint. The recovered tables should agree even if the passes visit different records.
 
-The fundamental purpose of a checkpoint is to draw a line in the sand. It creates a recovery point that says, "The state of the database up to this moment is safely accounted for, so you don't need to look at any log records before this point to recover." This sounds simple, but the reality is more nuanced. A running database is a moving target; transactions are constantly beginning, committing, and modifying data in the buffer pool. The previous section detailed how BuzzDB implements a fuzzy checkpoint, which captures a snapshot of the system's state (specifically, the Active Transaction Table and Dirty Page Table) without halting all database activity.
-
-Now, we will explore the payoff for that work. With checkpoints recorded in the log, how does the ARIES recovery protocol change? The three phases—Analysis, Redo, and Undo—remain, but their execution is transformed. The goal is no longer just correctness, but correctness achieved *quickly*. By leveraging the information stored in a checkpoint, the recovery manager can dramatically reduce the amount of work it needs to do, turning a potentially hours-long recovery process into one that takes mere seconds or minutes. We will see how the Analysis phase becomes bounded by the last checkpoint, but also uncover a critical subtlety in the Redo phase that demonstrates the deep design principles of ARIES.
-
-Source excerpts:
+We shall follow three positions in the log: the checkpoint from which Analysis starts, the earliest update that Redo must consider, and the next record Undo must examine for each unfinished transaction.
 
 #### `RecoveryManager::recover` in `66-buzzdb.cpp:1370-1414` <a id="ch20-recoverymanager-recover-1370-1414"></a>
 
-The new top-level recovery method. It now starts by reading the master record to find the last checkpoint, which dramatically reduces the scope of the log scan.
+The new top-level recovery method. It now starts by reading the master record to find the last checkpoint, which reduces the scope of the log scan.
 
 ```cpp {1379-1381,1389-1390,1412-1413}
 1370	    void recover() {
@@ -650,36 +644,41 @@ The logic that determines the true starting point for the Redo phase. It finds t
 
 See [`recover` (Chapter 19, lines 1135-1162)](../chapter19/chapter.md#ch19-recoverymanager-recover-1135-1162).
 
-### Phase 1: Bounded Analysis
+### The starting point for Analysis
 
 The most significant performance improvement from checkpointing comes in the Analysis phase. Recall that the goal of Analysis is to scan the log and reconstruct the state of the buffer pool (the Dirty Page Table) and the status of all transactions (the Active Transaction Table) as they were at the exact moment of the crash. Without checkpoints, the only way to do this was to start at LSN 1 and read every single log record.
 
 Consider the [`recover` (Chapter 19, lines 1135-1161)](../chapter19/chapter.md#ch19-recoverymanager-recover-1135-1162) method in BuzzDB before checkpoints were introduced.
 
-The call to `log_manager.readAll()` is the bottleneck. It unconditionally loads the entire log file into memory. If the log is 100 GB, this step alone could exhaust system memory or take an enormous amount of time just for I/O.
+The call to `log_manager.readAll()` is the bottleneck. It unconditionally loads the entire log file into memory. If the log is 100 GB, this step alone could exhaust system memory or take a large amount of time just for I/O.
 
 With checkpointing, the recovery process has a much smarter entry point. The master record, always stored at a fixed location, acts as a pointer to the beginning of the most recent successful checkpoint. The recovery manager can now start by reading this pointer and then jumping directly to that location in the log, skipping the vast majority of historical records.
 
 This new, bounded approach is immediately visible in the updated [`recover` (lines 1370-1383)](#ch20-recoverymanager-recover-1370-1414) method.
 
-Instead of `readAll()`, the process begins with `readMasterRecord()` followed by `readRecordsForAnalysis()`. The latter function uses the LSN and file offset from the master record to read only the relevant suffix of the log. This dramatically changes the scope of the initial scan, as illustrated below.
+[`readRecordsForAnalysis`](#ch20-recoverymanager-readrecordsforan-1684-1704) seeks to the offset in the master record. It checks both the LSN and record type. If no checkpoint has been published it reads the whole log.
 
-```
-[Log Start] ...... [BEGIN_CHECKPOINT] <--- Analysis Scans This Suffix ---> [Crash!]
-|____ This part is skipped! ____|
+```lab checkpoint 3
+Restart after LSN 170
+Master | LSN 150
+Analysis | 150 through 170
+Transactions | T2 and T3
+Minimum recLSN | 120
+Redo from | 120
+Analysis reads: 3 records
 ```
 
-The `readRecordsForAnalysis` helper function in BuzzDB implements this jump. If no checkpoint has ever been completed (`master_record.checkpoint_begin_lsn == 0`), it falls back to reading the entire log. Otherwise, it seeks to the file offset of the last [`BEGIN_CHECKPOINT` (lines 1684-1703)](#ch20-recoverymanager-readrecordsforan-1684-1704) record and reads forward from there.
+The example has three records from 150 through 170, inclusive. The dirty page table in the checkpoint gives 120 for P10 and 130 for P20. Thus analysis can omit the first five records, but redo needs the record at 120. The retained log must also suffice for undo.
 
 This optimization is more than just reading fewer bytes from disk. The `analysisPass` function itself is now more intelligent. It no longer starts with an empty ATT and DPT. Instead, it knows that the log suffix it receives will contain an `END_CHECKPOINT` record. This record holds the snapshot of the ATT and DPT taken when the checkpoint was written. The analysis pass uses this snapshot as its baseline.
 
-Let's trace the logic in the modified [`analysisPass` (lines 1829-1897)](#ch20-recoverymanager-analysispass-1829-1898).
+Trace the logic in the modified [`analysisPass` (lines 1829-1897)](#ch20-recoverymanager-analysispass-1829-1898).
 
 The process works as follows:
-1.  The `analysisPass` begins scanning records from the `BEGIN_CHECKPOINT`.
-2.  It processes records as usual, tentatively adding entries to its ATT and DPT. For example, if a new transaction T1 starts after the `BEGIN_CHECKPOINT`, it will be added to the ATT.
-3.  When it encounters the `END_CHECKPOINT` record, it performs a crucial step: it loads the ATT and DPT snapshots contained within that record. The logic in BuzzDB merges this snapshot with any information it has already gathered from records between the `BEGIN_CHECKPOINT` and `END_CHECKPOINT`. This "fast-forwards" the analysis, effectively applying the state of the system at the time of the checkpoint.
-4.  It then continues scanning from the `END_CHECKPOINT` to the end of the log. Any transaction that commits or aborts, or any new page that becomes dirty, will update the ATT and DPT accordingly.
+1. The `analysisPass` begins scanning records from the `BEGIN_CHECKPOINT`.
+2. It processes records as usual, tentatively adding entries to its ATT and DPT. For example, if a new transaction T1 starts after the `BEGIN_CHECKPOINT`, it will be added to the ATT.
+3. When it encounters the `END_CHECKPOINT` record, it performs a step: it loads the ATT and DPT snapshots contained within that record. The logic in BuzzDB merges this snapshot with any information it has already gathered from records between the `BEGIN_CHECKPOINT` and `END_CHECKPOINT`. This "fast-forwards" the analysis, effectively applying the state of the system at the time of the checkpoint.
+4. It then continues scanning from the `END_CHECKPOINT` to the end of the log. Any transaction that commits or aborts, or any new page that becomes dirty, will update the ATT and DPT accordingly.
 
 By the time the scan reaches the end of the log, the `analysis` object contains the definitive state of transactions and dirty pages at the moment of the crash. This was achieved by reading only a small fraction of the total log, making the Analysis phase fast and scalable, regardless of how long the database has been running.
 
@@ -693,7 +692,7 @@ To guarantee correctness, the Redo phase must start replaying log records from a
 
 The true starting point for the Redo phase is the minimum `recLSN` across all entries in the DPT that was constructed during the Analysis phase. This `minRecLSN` can be, and often is, much older than the LSN of the last checkpoint.
 
-Let's walk through a concrete example to make this clear.
+Consider a concrete example to make this clear.
 
 **Scenario:**
 - **LSN 100:** Transaction T1 inserts a tuple into page P1. The buffer manager reads P1 from disk. The update is applied in memory. P1 is now dirty, and its `recLSN` is 100.
@@ -703,44 +702,50 @@ Let's walk through a concrete example to make this clear.
 - **LSN 511-599:** More transactions run.
 - **LSN 600:** The system crashes. P1 was never flushed to disk.
 
-Now, let's trace the recovery process:
+Trace the recovery process:
 
-1.  **Analysis Phase:**
+1. **Analysis Phase:**
     - The recovery manager reads the master record, which points to the checkpoint at LSN 500.
     - It calls `readRecordsForAnalysis`, which reads the log from LSN 500 to LSN 600.
     - The `analysisPass` begins. When it processes the `END_CHECKPOINT` record at LSN 510, it loads the DPT snapshot, initializing its DPT with `{P1: 100}`.
-    - It continues scanning to the end of the log (LSN 600). Let's assume no other relevant changes occur. The final DPT at the end of analysis is `{P1: 100}`.
+    - It continues scanning to the end of the log (LSN 600). Suppose no other relevant changes occur. The final DPT at the end of analysis is `{P1: 100}`.
 
-2.  **Redo Phase Preparation:**
+2. **Redo Phase Preparation:**
     - Before starting the Redo pass, the system must determine the starting LSN. It does this by finding the minimum `recLSN` in the final DPT.
     - In BuzzDB, the [`minRecLSN` (lines 1706-1714)](#ch20-recoverymanager-minreclsn-recove-1706-1735) helper function performs this calculation.
 
     - In our scenario, `minRecLSN` is called with the DPT containing `{P1: 100}`. It returns 100.
 
-3.  **Redo Phase Execution:**
+3. **Redo Phase Execution:**
     - The Redo phase must start its scan of the log from LSN 100, not LSN 500.
     - It will read the log record at LSN 100, see that it's an update to page P1, fetch P1's `pageLSN` from disk, and if `pageLSN < 100`, it will re-apply the update. This ensures that even if the on-disk version of P1 is stale, it will be brought up to date.
 
-This logic reveals a critical implementation detail. The log records needed for the Redo phase (from `minRecLSN` to the checkpoint) might not have been loaded during the optimized analysis scan. BuzzDB must account for this. The `recover` method checks if the required Redo history is available (see [`needsRetainedLogForRecovery`, lines 1717-1735](#ch20-recoverymanager-minreclsn-recove-1706-1735)).
+This logic reveals an implementation detail. The log records needed for the Redo phase (from `minRecLSN` to the checkpoint) might not have been loaded during the optimized analysis scan. BuzzDB must account for this. The `recover` method checks if the required Redo history is available (see [`needsRetainedLogForRecovery`, lines 1717-1735](#ch20-recoverymanager-minreclsn-recove-1706-1735)).
 
 The `needsRetainedLogForRecovery` function compares the calculated `min_rec_lsn` with the LSN of the first record read for analysis (`analysis_records.front().lsn`, which is the checkpoint's LSN). If `min_rec_lsn` is older, it means the log suffix is insufficient.
 
 In this situation, BuzzDB's strategy is simple and robust: it discards the log suffix and calls `log_manager.readAll()` to load the entire log into a separate vector, `full_log_records`. The Redo and Undo passes then operate on this complete set of records. While this seems to negate the benefit of the bounded analysis scan, it's important to remember two things. First, this full scan is only triggered when necessary for correctness. Second, the expensive part of recovery—the initial Analysis scan—was still fast. The subsequent Redo and Undo passes, even with the full log, are typically faster as they can seek through records more quickly. In many common crash scenarios, `minRecLSN` will be after the checkpoint, and this full read can be avoided entirely.
+
+> #### True or false?
+>
+> If Analysis starts at LSN 120 and finishes with dirty page entries having `recLSN` values 70 and 150, Redo can start at 70.
+>
+> **True.** The smaller entry is 70. The snapshot preserved the obligation to consider the earlier update even though Analysis need not reconstruct it from scratch.
 
 ### Phase 3: Undo Losers
 
 After a fast Analysis phase and a correct Redo phase, the final step is to handle the "loser" transactions—those that were active at the time of the crash and had not yet committed or fully aborted. The job of the Undo phase is to roll back the changes made by these losers, ensuring the atomicity of transactions.
 
 The good news is that the core logic of the Undo phase is completely unaffected by the introduction of checkpoints. The process remains the same:
-1.  Identify the set of loser transactions from the final Active Transaction Table produced by the Analysis phase.
-2.  For each loser transaction, start with the LSN of its last action (its `lastLSN` from the ATT).
-3.  Follow the `prevLSN` chain backward for that transaction, record by record.
-4.  For each update record encountered, write a corresponding Compensation Log Record (CLR) to the log and apply the undo operation to the page.
-5.  Continue until the transaction's `BEGIN` record is reached.
+1. Identify the set of loser transactions from the final Active Transaction Table produced by the Analysis phase.
+2. For each loser transaction, start with the LSN of its last action (its `lastLSN` from the ATT).
+3. Follow the `prevLSN` chain backward for that transaction, record by record.
+4. For each update record encountered, write a corresponding Compensation Log Record (CLR) to the log and apply the undo operation to the page.
+5. Continue until the transaction's `BEGIN` record is reached.
 
 The active transaction table gives us a `lastLSN` for each unfinished transaction. From there Undo follows `prevLSN` back through the transaction's history, crossing the checkpoint if it has to.
 
-That's why `recover` checks `needsRetainedLogForRecovery`. When Redo or Undo needs older records, BuzzDB loads the full retained log and passes it to both routines through `recovery_records`. A good place to begin Analysis can be a very bad place to cut off the log.
+If the dirty page table calls for an earlier record, v066 reads the full retained log and passes it to both Redo and Undo. The converse does not follow. Suppose all the pages have been written, but T2 is still active and its last update is at 130. A scan beginning at 150 omits the very record with which Undo must begin. `needsRetainedLogForRecovery` tests the dirty page table, not T2's chain. In this case the test alone is insufficient.
 
 ---
 
@@ -749,31 +754,31 @@ That's why `recover` checks `needsRetainedLogForRecovery`. When Redo or Undo nee
 Here's a case where Analysis, Redo, and Undo each have a different interest in the same stretch of log.
 
 A database system crashes. The master record indicates that the last successful checkpoint began at **LSN 1000**. The `END_CHECKPOINT` record for this checkpoint contains the following state snapshots:
--   **Active Transaction Table (ATT):** `{T1: {status: RUNNING, last_lsn: 950}}`
--   **Dirty Page Table (DPT):** `{P5: {recLSN: 800}, P8: {recLSN: 980}}`
+- **Active Transaction Table (ATT):** `{T1: {status: RUNNING, last_lsn: 950}}`
+- **Dirty Page Table (DPT):** `{P5: {recLSN: 800}, P8: {recLSN: 980}}`
 
 After the checkpoint was written, but before the crash, the following relevant log record was written:
--   **LSN 1050:** An update record for transaction T1 modifying page P5.
+- **LSN 1050:** An update record for transaction T1 modifying page P5.
 
 The system crashes at **LSN 1100**.
 
-1.  **What LSN does the Analysis phase start scanning from?**
-2.  **What LSN does the Redo phase start scanning from?**
-3.  **Is transaction T1 a "loser" that needs to be undone?**
+1. **What LSN does the Analysis phase start scanning from?**
+2. **What LSN does the Redo phase start scanning from?**
+3. **Is transaction T1 a "loser" that needs to be undone?**
 
 **Answers:**
 
-1.  The Analysis phase starts its scan from **LSN 1000**. The recovery manager reads the master record, which points it to the `BEGIN_CHECKPOINT` record at LSN 1000. It will read the log from this point to the end (LSN 1100).
+1. The Analysis phase starts its scan from **LSN 1000**. The recovery manager reads the master record, which points it to the `BEGIN_CHECKPOINT` record at LSN 1000. It will read the log from this point to the end (LSN 1100).
 
-2.  The Redo phase starts its scan from **LSN 800**. Here's why:
+2. The Redo phase starts its scan from **LSN 800**. Here's why:
     - The Analysis phase loads the DPT snapshot from the checkpoint, which is `{P5: 800, P8: 980}`.
     - It then processes the record at LSN 1050, which is an update to P5. Since P5 is already in the DPT, its `recLSN` does not change. The `recLSN` marks the *first* LSN that made the page dirty.
     - At the end of Analysis, the final DPT is `{P5: 800, P8: 980}`.
     - The `minRecLSN` function finds the minimum of all `recLSN` values in this table, which is 800. Therefore, the Redo scan must begin at LSN 800 to ensure all potential un-flushed changes are replayed.
 
-3.  **Yes.** T1 was active at the checkpoint and updated P5 at LSN 1050. There's no commit before the crash. Undo can follow the chain back to LSN 950, even though Analysis began at 1000.
+3. **Yes.** T1 was active at the checkpoint and updated P5 at LSN 1050. There's no commit before the crash. Undo can follow the chain back to LSN 950, even though Analysis began at 1000.
 
-The reservation we started with can finally be left in peace, provided neither an old dirty page nor an unfinished transaction takes us that far back. At the ticket counter the agents can go back to work. So far we've been letting them take turns.
+Age alone did not entitle us to discard the old reservation. The absence of any further use for its log record did. There is another assumption about the reservation service we can now dispense with. We have generally let one agent finish a booking before another consulted it.
 
 ## Key Terms
 
@@ -844,15 +849,22 @@ The master record points to LSN 3. The checkpoint lists just T1 in the ATT (runn
 2. For each update, decide whether Redo changes the page. Record the seat counts at the end of Redo, before Undo gets a turn.
 3. Follow the transaction links through Undo. Which updates does it reverse, and in what order? How many seats can the airline offer on each flight when the counter reopens?
 
+### Cumulative Problem: A checkpoint during a booking
+
+At LSN 40 a booking changes a seat. A checkpoint begins at 80, records the active booking and the dirty seat page, and is published. At 110 the booking inserts a hold. No page has been written since 40 and the log is durable through 110 when the machine fails.
+
+1. Mark the first record needed by Analysis, the first candidate for Redo and the chain needed by Undo. What goes wrong if the log before 80 is discarded?
+2. Repeat with a durable commit at 120 and both pages still dirty. Which reason for retaining 40 has disappeared? Which remains?
+
 ## Recommended Papers
 
-### Repeating history
+### Repeating history after a checkpoint
 
 [ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging](https://research.ibm.com/publications/aries-a-transaction-recovery-method-supporting-fine-granularity-locking-and-partial-rollbacks-using-write-ahead-logging)
 
 C. Mohan, Don Haderle, Bruce Lindsay, Hamid Pirahesh, and Peter Schwarz. *ACM Transactions on Database Systems*, 1992.
 
-Return to the [two flights](#three-seat-requests-two-flights). Suppose Undo reverses T1's second seat request and the compensation log record reaches disk just before another crash. Which field tells the next restart where to resume Undo? What value would it hold here?
+A checkpoint for two flights can record a dirty seat page for one and an active transaction on the other. The oldest required update need not belong to the oldest active transaction.
 
 ### Changing the order of writes
 
@@ -860,4 +872,4 @@ Return to the [two flights](#three-seat-requests-two-flights). Suppose Undo reve
 
 Joy Arulraj, Matthew Perron, and Andrew Pavlo. *Proceedings of the VLDB Endowment*, 2016.
 
-In BuzzDB, the log can reach disk while the new seat count is still in memory. The authors take advantage of nonvolatile memory to put the new data on persistent storage first. If the machine fails in the gap between those writes, how does recovery tell which versions a ticket agent may see?
+Forcing a log record and forcing the page it describes are separate operations. The checkpoint can shorten the reconstruction of the dirty page table without shortening the lifetime of every log record it names.

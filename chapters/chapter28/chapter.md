@@ -1,8 +1,14 @@
 # Chapter 28: Left-Deep and Bushy Join Enumeration
 
-Join enumeration determines which plans get a hearing. A greedy search commits to one choice at a time. Dynamic programming keeps alternatives for smaller sets of tables and uses them to build larger plans.
+We may have a perfectly satisfactory method of comparing two join orders and still overlook the cheapest order.
 
-## The Join Ordering Problem
+We shall start with a procedure that makes the cheapest extension of the plan so far and construct a case in which it misses a better plan. Dynamic programming lets us postpone some of these decisions. We shall see which partial plans are worth keeping and how much more work we undertake if we allow both inputs of a join to be results of other joins.
+
+> #### What changed in BuzzDB?
+>
+> The [greedy procedure of v090](../chapter27/chapter.md#ch27-queryoptimizer-choosegreedyjoino-5532-5646) extends one tree. In [v091](#ch28-queryoptimizer-chooseselingerlef-5565-5636) the optimizer retains alternatives for different sets of tables. In [v093](#ch28-queryoptimizer-choosebushyjoinor-5853-5912) it can join two intermediate results. A table need no longer enter the plan by itself.
+
+## The order of joins
 
 Finding the cast of *The Matrix* is a matter of matching three tables. `movies` gives us the ID of the film, `roles` pairs film IDs with actor IDs, and `actors` supplies the names. We could attach names to every role in the catalog and keep the credits for one film. Or we could pull out that film's roles first and look up just those actors.
 
@@ -75,9 +81,9 @@ The main driver block from v93 that directly invokes and compares the Selinger (
 7509	        bushy_search.plan_root
 ```
 
-This simple example reveals the fundamental principle of join ordering: **always perform the most selective operations first to keep intermediate results as small as possible.** A selective operation is one that filters out a large fraction of the input rows. By arranging joins to create the smallest intermediate tables at each step, the optimizer can dramatically reduce the amount of data that needs to be processed, saving CPU time, memory, and I/O. The challenge is that for any query involving more than a few tables, the number of possible join orders becomes astronomically large. The optimizer cannot afford to try them all. It needs a systematic and efficient way to search for a good plan, and to do that, it first needs a way to represent them.
+This simple example reveals the principle of join ordering: **always perform the most selective operations first to keep intermediate results as small as possible.** A selective operation is one that filters out a large fraction of the input rows. By arranging joins to create the smallest intermediate tables at each step, the optimizer can reduce the amount of data that needs to be processed, saving CPU time, memory, and I/O. The challenge is that for any query involving more than a few tables, the number of possible join orders becomes astronomically large. The optimizer cannot afford to try them all. It needs a systematic and efficient way to search for a good plan, and to do that, it first needs a way to represent them.
 
-### Visualizing Plans as Join Trees
+### Join trees
 
 A sequence of joins can be visualized as a binary tree, where the leaf nodes are the base tables and the internal nodes represent join operators. The tree's structure dictates the order of operations: the children of a node must be computed before the node itself. This visual language helps us categorize and reason about the vast space of possible execution plans.
 
@@ -89,26 +95,26 @@ A **bushy tree** is a more general structure where the children of a join operat
 
 A **right-deep tree** is the mirror image of a left-deep tree, where the left child of every join operator is a base table. These are less common in practice because they are often less efficient to execute with standard join algorithms like hash join, but they are a valid part of the search space.
 
-Let's visualize the two most important shapes for our four-table join:
+Consider the two most important shapes for our four-table join:
 
-```text
-      Left-Deep Tree                  Bushy Tree
-      (Sequential Plan)               (Parallel Plan)
-
-          ⋈ D                             ⋈
-         / \                           /   \
-        ⋈ C                         ⋈     ⋈
-       / \                         / \   / \
-      ⋈ B                         A   B C   D
-     / \
-    A   B
-
-  (((A ⋈ B) ⋈ C) ⋈ D)           ((A ⋈ B) ⋈ (C ⋈ D))
+```scheme tree
+-: Join ABCD
+0: Join ABC | 0: D
+0: Join AB | 0: C
+0: A | 0: B
 ```
 
-The structure of the join tree is not just an abstract diagram; it has profound implications for how the query is executed. The choice between a left-deep or a bushy plan represents a fundamental trade-off between different execution strategies, particularly concerning memory management and parallelism.
+The other tree joins two pairs.
 
-### The Trade-offs: Pipelining vs. Parallelism
+```scheme tree
+-: Join ABCD
+0: Join AB | 0: Join CD
+0: A | 0: B | 1: C | 1: D
+```
+
+In a left-deep tree we may be able to pass the output of one join directly to the next. In a bushy tree we may be able to execute two subtrees concurrently. Neither saving follows from the drawing alone. It depends on the operators chosen and the memory available to them.
+
+### Pipelining and parallel execution
 
 Left-deep and bushy trees are not just different pictures; they enable different execution models with distinct performance characteristics.
 
@@ -135,11 +141,11 @@ The table below summarizes the key differences:
 
 Ultimately, the goal is to find the plan with the lowest estimated execution cost, regardless of its shape. But to do that, the optimizer must grapple with the sheer number of possibilities.
 
-### The Combinatorial Explosion
+### Counting join orders
 
 Why is it so difficult to find the best join order? The problem is that the number of possible plans grows explosively with the number of tables in the query. Trying to enumerate and cost every single plan—a brute-force approach—quickly becomes computationally impossible.
 
-Let's quantify this explosion for a query with *N* tables.
+Quantify this explosion for a query with *N* tables.
 
 For **left-deep trees**, the number of distinct plans is equivalent to the number of ways we can order the *N* tables in a sequence. There are *N* choices for the first table, *(N-1)* for the second, and so on. This gives us a total of *N!* (N factorial) possible left-deep plans.
 
@@ -149,7 +155,7 @@ For **bushy trees**, the search space is even larger. In addition to choosing th
 
 The total number of bushy plans is the number of tree shapes multiplied by the number of ways to assign tables to the leaves, which is `C(N-1) * N!`.
 
-Let's see how quickly these numbers grow.
+Consider how quickly these numbers grow.
 
 | Number of Tables (N) | Number of Left-Deep Plans (N!) | Number of Bushy Plans (C(N-1) * N!) |
 | -------------------- | ------------------------------ | ----------------------------------- |
@@ -168,46 +174,44 @@ The rest of this chapter will explore how these algorithms work. We will see how
 
 #### Check Your Understanding
 
-1.  **Tree Shapes:** Draw the right-deep join tree for a 4-table join involving tables R, S, T, and U. Write out the corresponding parenthesized expression.
-2.  **Pipelining:** Explain why the result of `(R ⋈ S)` in the bushy plan `((R ⋈ S) ⋈ (T ⋈ U))` might need to be materialized, while the intermediate results in a left-deep plan can often be pipelined.
-3.  **Combinatorics:** A business intelligence query joins 8 tables. How many left-deep plans are possible? Based on the table above, would you expect the number of bushy plans to be in the thousands, millions, or billions? Why does this vast number necessitate the use of heuristic or dynamic programming algorithms?
+1. **Tree Shapes:** Draw the right-deep join tree for a 4-table join involving tables R, S, T, and U. Write out the corresponding parenthesized expression.
+2. **Pipelining:** Explain why the result of `(R ⋈ S)` in the bushy plan `((R ⋈ S) ⋈ (T ⋈ U))` might need to be materialized, while the intermediate results in a left-deep plan can often be pipelined.
+3. **Combinatorics:** A business intelligence query joins 8 tables. How many left-deep plans are possible? Based on the table above, would you expect the number of bushy plans to be in the thousands, millions, or billions? Why does this vast number necessitate the use of heuristic or dynamic programming algorithms?
 
-## Heuristic Search: A Greedy Approach
+## Greedy search
 
-The vast search space of possible join orders forces query optimizers to be pragmatic. For a query with just ten tables, the number of possible left-deep join trees is nearly two million. Exhaustively costing out every single one is often more expensive than simply executing a reasonably good, but perhaps not perfect, plan. The optimizer's own time is a resource to be managed. This pressure leads to the use of heuristics: problem-solving techniques that are not guaranteed to be optimal but are sufficient for reaching an immediate goal.
+If there are ten tables, a procedure that chooses its first pair from all pairs has at most 45 comparisons of candidate costs with its running minimum. Once it has chosen the pair it has only eight other tables to consider for the next join.
 
-Heuristics are mental shortcuts we use every day. If you're trying to find the fastest way to drive to a new restaurant, you might use the heuristic "get on the nearest highway heading in the right general direction." This is usually a good strategy, but it might lead you onto a highway that is famously congested, when a series of side streets would have been faster. The heuristic is fast to apply but blind to the bigger picture.
-
-In query optimization, the most common heuristic is a *greedy algorithm*. The strategy is simple and intuitive: at every step, make the choice that looks best *right now*, without looking ahead to see where that choice might lead. For join ordering, the "best" choice is typically the one that produces the smallest intermediate result. The intuition is sound: smaller intermediate tables are cheaper to scan, hash, and pass up to the next operator in the query plan. By keeping the data small at each step, we hope to keep the total cost low.
+The economy comes from a decision not to reconsider the pair. We call a procedure **greedy** when it makes such a decision using the immediate cost or size of the next result. There is no implication that the least expensive beginning has the least expensive continuation.
 
 See [`chooseGreedyJoinOrder` (Chapter 27, lines 5532-5646)](../chapter27/chapter.md#ch27-queryoptimizer-choosegreedyjoino-5532-5646) and [`runImdbJoinOrdering` (lines 7262-7282)](#ch28-runimdbjoinordering-7262-7285).
 
-This approach dramatically simplifies the problem. Instead of exploring millions of trees, the optimizer builds just one. It picks the best two-table join it can find. Then, treating that result as a single new logical relation, it finds the best next table to join to it. It repeats this process, greedily adding one table at a time, until all tables are joined. This method constructs a single left-deep join tree, step by step, based on a series of locally optimal decisions. But as with the highway-driving heuristic, a series of seemingly good turns can sometimes lead to a dead end.
+This approach simplifies the problem. Instead of exploring millions of trees, the optimizer builds just one. It picks the best two-table join it can find. Then, treating that result as a single new logical relation, it finds the best next table to join to it. It repeats this process, greedily adding one table at a time, until all tables are joined. This method constructs a single left-deep join tree, step by step, based on a series of locally optimal decisions. But as with the highway-driving heuristic, a series of seemingly good turns can sometimes lead to a dead end.
 
-### The Greedy Strategy
+### The next join
 
 A greedy algorithm builds a solution piece by piece. At each stage, it evaluates the available pieces to add and chooses the one that offers the most immediate, or local, benefit. Once a choice is made, it is never reconsidered.
 
-Let's apply this to a four-table join between tables `R`, `S`, `T`, and `U`. The query has three join conditions: `R.a = S.a`, `S.b = T.b`, and `T.c = U.c`. A greedy optimizer's task is to build a sequence of three joins.
+Apply this to a four-table join between tables `R`, `S`, `T`, and `U`. The query has three join conditions: `R.a = S.a`, `S.b = T.b`, and `T.c = U.c`. A greedy optimizer's task is to build a sequence of three joins.
 
-1.  **Step 1: Find the best starting pair.** The optimizer first considers all possible initial joins defined by the query's `WHERE` clause. It uses its cardinality estimates to predict the size of the result for each pair:
-    *   Estimate the size of `R ⨝ S`.
-    *   Estimate the size of `S ⨝ T`.
-    *   Estimate the size of `T ⨝ U`.
+1. **Step 1: Find the best starting pair.** The optimizer first considers all possible initial joins defined by the query's `WHERE` clause. It uses its cardinality estimates to predict the size of the result for each pair:
+    * Estimate the size of `R ⨝ S`.
+    * Estimate the size of `S ⨝ T`.
+    * Estimate the size of `T ⨝ U`.
 
     It then chooses the join that produces the fewest rows. Let's say the estimates are `|R ⨝ S| = 500`, `|S ⨝ T| = 50`, and `|T ⨝ U| = 10,000`. The greedy choice is clear: `S ⨝ T`. This is the locally optimal decision. The optimizer commits to this join and never looks back. The current plan is `(S ⨝ T)`.
 
-2.  **Step 2: Find the best next join.** The optimizer now treats `(S ⨝ T)` as a single logical table. It looks for any remaining tables that can be joined to this intermediate result. In our example, `R` can join via `S`, and `U` can join via `T`. The optimizer estimates the size of the two possible next steps:
-    *   Estimate the size of `(S ⨝ T) ⨝ R`.
-    *   Estimate the size of `(S ⨝ T) ⨝ U`.
+2. **Step 2: Find the best next join.** The optimizer now treats `(S ⨝ T)` as a single logical table. It looks for any remaining tables that can be joined to this intermediate result. In our example, `R` can join via `S`, and `U` can join via `T`. The optimizer estimates the size of the two possible next steps:
+    * Estimate the size of `(S ⨝ T) ⨝ R`.
+    * Estimate the size of `(S ⨝ T) ⨝ U`.
 
     Suppose the estimates are `|(S ⨝ T) ⨝ R| = 75` and `|(S ⨝ T) ⨝ U| = 2,000`. Again, the greedy choice is the one that produces the smaller result: `(S ⨝ T) ⨝ R`. The plan is now `((S ⨝ T) ⨝ R)`.
 
-3.  **Step 3: Complete the plan.** Only one table, `U`, remains. There is only one way to complete the join tree: `(((S ⨝ T) ⨝ R) ⨝ U)`.
+3. **Step 3: Complete the plan.** Only one table, `U`, remains. There is only one way to complete the join tree: `(((S ⨝ T) ⨝ R) ⨝ U)`.
 
 The final plan is constructed without ever comparing it to other complete plans, such as `((T ⨝ U) ⨝ S) ⨝ R`. The greedy algorithm trades the guarantee of optimality for the efficiency of never having to backtrack or hold multiple candidate plans in memory. It finds *a* plan, and it finds it quickly.
 
-### Greedy Search in BuzzDB
+### Greedy search in BuzzDB
 
 BuzzDB's v90 optimizer implements exactly this strategy in its `chooseGreedyJoinOrder` method. The implementation follows the two-phase process of finding the best starting pair and then iteratively extending the plan.
 
@@ -238,71 +242,71 @@ In Round 2, the plan is fixed as `(mc ⨝ cn)`. The only table that can connect 
 
 Finally, in Round 3, the only remaining table is `title`, which connects to `cast_info`. The plan is completed. The final greedy plan is `((mc ⨝ cn) ⨝ ci) ⨝ t`. This entire process required evaluating only five partial plans (3 in the first round, 1 in the second, 1 in the third) to find an order for a four-table join. An exhaustive search would have had to consider many more.
 
-### The Limits of Greed
+### A case in which the greedy choice fails
 
-The speed of a greedy algorithm is its primary virtue, but it comes at a cost. By committing to a locally optimal choice at each step, the algorithm can steer itself into a situation where the remaining steps are unexpectedly expensive. A choice that produces a very small intermediate table might connect to the remaining tables in a very inefficient way.
+The speed of a greedy algorithm is its primary virtue, but it comes at a cost. By committing to a locally optimal choice at each step, the algorithm can steer itself into a situation where the remaining steps are unexpectedly expensive. A choice that produces a small intermediate table might connect to the remaining tables in a very inefficient way.
 
 Consider a query that joins four tables: `Reservations` (R), `Sailors` (S), `Boats` (B), and `Marinas` (M).
 
-*   `Reservations` (R): 100,000 rows. Contains `sid` (sailor ID) and `bid` (boat ID).
-*   `Sailors` (S): 5,000 rows. Contains `sid`.
-*   `Boats` (B): 10,000 rows. Contains `bid` and `mid` (marina ID).
-*   `Marinas` (M): 500 rows. Contains `mid`.
+* `Reservations` (R): 100,000 rows. Contains `sid` (sailor ID) and `bid` (boat ID).
+* `Sailors` (S): 5,000 rows. Contains `sid`.
+* `Boats` (B): 10,000 rows. Contains `bid` and `mid` (marina ID).
+* `Marinas` (M): 500 rows. Contains `mid`.
 
-The query joins are `R.sid = S.sid`, `R.bid = B.bid`, and `B.mid = M.mid`. Let's analyze two possible join paths using a simple cost model where the cost of a hash join is the sum of the rows in the outer and inner relations.
+The query joins are `R.sid = S.sid`, `R.bid = B.bid`, and `B.mid = M.mid`. Analyze two possible join paths using a simple cost model where the cost of a hash join is the sum of the rows in the outer and inner relations.
 
 **Path 1: The Greedy Choice**
 
 The optimizer first evaluates the initial two-table joins.
-1.  `R ⨝ S`: A join between 100,000 and 5,000 rows. Let's assume every sailor has reservations, so the output is 100,000 rows. Cost: `100,000 + 5,000 = 105,000`.
-2.  `R ⨝ B`: A join between 100,000 and 10,000 rows. Let's assume every reservation is for a real boat, so the output is 100,000 rows. Cost: `100,000 + 10,000 = 110,000`.
-3.  `B ⨝ M`: A join between 10,000 and 500 rows. Let's assume every boat is at a marina, so the output is 10,000 rows. Cost: `10,000 + 500 = 10,500`.
+1. `R ⨝ S`: A join between 100,000 and 5,000 rows. Suppose every sailor has reservations, so the output is 100,000 rows. Cost: `100,000 + 5,000 = 105,000`.
+2. `R ⨝ B`: A join between 100,000 and 10,000 rows. Suppose every reservation is for a real boat, so the output is 100,000 rows. Cost: `100,000 + 10,000 = 110,000`.
+3. `B ⨝ M`: A join between 10,000 and 500 rows. Suppose every boat is at a marina, so the output is 10,000 rows. Cost: `10,000 + 500 = 10,500`.
 
 The greedy algorithm sees that `B ⨝ M` is by far the cheapest initial join and produces a reasonably small output. It commits to this choice.
 
-*   **Step 1:** `(B ⨝ M)`. Intermediate rows: 10,000. Cost: 10,500.
+* **Step 1:** `(B ⨝ M)`. Intermediate rows: 10,000. Cost: 10,500.
 
 Now, the optimizer must join this result with one of the remaining tables. The only table that connects to `(B ⨝ M)` is `Reservations` (via the `bid` column).
 
-*   **Step 2:** `(B ⨝ M) ⨝ R`. This joins the 10,000-row intermediate with the 100,000-row `Reservations` table. The output will have 100,000 rows. The cost of this step is `10,000 + 100,000 = 110,000`.
-    *   Total cost so far: `10,500 + 110,000 = 120,500`.
+* **Step 2:** `(B ⨝ M) ⨝ R`. This joins the 10,000-row intermediate with the 100,000-row `Reservations` table. The output will have 100,000 rows. The cost of this step is `10,000 + 100,000 = 110,000`.
+    * Total cost so far: `10,500 + 110,000 = 120,500`.
 
 Finally, it must join the last table, `Sailors`.
 
-*   **Step 3:** `((B ⨝ M) ⨝ R) ⨝ S`. This joins the 100,000-row intermediate with the 5,000-row `Sailors` table. The cost is `100,000 + 5,000 = 105,000`.
-    *   **Final Greedy Plan Cost:** `120,500 + 105,000 = 225,500`.
+* **Step 3:** `((B ⨝ M) ⨝ R) ⨝ S`. This joins the 100,000-row intermediate with the 5,000-row `Sailors` table. The cost is `100,000 + 5,000 = 105,000`.
+    * **Final Greedy Plan Cost:** `120,500 + 105,000 = 225,500`.
 
 **Path 2: A Non-Greedy Alternative**
 
-What if the optimizer had made a different choice at the start? Let's analyze the plan that starts with `R ⨝ S`, which looked slightly more expensive than `B ⨝ M` in the first step.
+What if the optimizer had made a different choice at the start? Analyze the plan that starts with `R ⨝ S`, which looked slightly more expensive than `B ⨝ M` in the first step.
 
-*   **Step 1:** `(R ⨝ S)`. Intermediate rows: 100,000. Cost: 105,000.
+* **Step 1:** `(R ⨝ S)`. Intermediate rows: 100,000. Cost: 105,000.
 
 Now, we must join this intermediate result with another table. The only one that connects is `Boats` (via the `bid` in `R`).
 
-*   **Step 2:** `(R ⨝ S) ⨝ B`. This joins the 100,000-row intermediate with the 10,000-row `Boats` table. The output is 100,000 rows. The cost is `100,000 + 10,000 = 110,000`.
-    *   Total cost so far: `105,000 + 110,000 = 215,000`.
+* **Step 2:** `(R ⨝ S) ⨝ B`. This joins the 100,000-row intermediate with the 10,000-row `Boats` table. The output is 100,000 rows. The cost is `100,000 + 10,000 = 110,000`.
+    * Total cost so far: `105,000 + 110,000 = 215,000`.
 
 Finally, we join with the last table, `Marinas`.
 
-*   **Step 3:** `((R ⨝ S) ⨝ B) ⨝ M`. This joins the 100,000-row intermediate with the tiny 500-row `Marinas` table. The cost is `100,000 + 500 = 100,500`.
-    *   **Final Alternative Plan Cost:** `215,000 + 100,500 = 315,500`.
+* **Step 3:** `((R ⨝ S) ⨝ B) ⨝ M`. This joins the 100,000-row intermediate with the tiny 500-row `Marinas` table. The cost is `100,000 + 500 = 100,500`.
+    * **Final Alternative Plan Cost:** `215,000 + 100,500 = 315,500`.
 
-In this particular scenario, the greedy choice actually led to a better plan. Let's adjust one number to see how fragile this is. Suppose the `Reservations` table is highly selective on `sid` and `bid`, and joining `R` with `S` and `B` reduces its cardinality dramatically. Let's say `|R ⨝ S| = 5,000` and `|R ⨝ B| = 10,000`.
+In this particular scenario, the greedy choice actually led to a better plan. Adjust one number to see how fragile this is. Suppose the `Reservations` table is highly selective on `sid` and `bid`, and joining `R` with `S` and `B` reduces its cardinality dramatically. Suppose `|R ⨝ S| = 5,000` and `|R ⨝ B| = 10,000`.
 
-Let's re-evaluate.
+Re-evaluate.
 
 **Path 1: Greedy (starts with `B ⨝ M`)**
-1.  `B ⨝ M`: Output 10,000 rows. Cost 10,500. (This is still the cheapest first step).
-2.  `(B ⨝ M) ⨝ R`: Output 10,000 rows (since `|R ⨝ B| = 10,000`). Cost `10,000 + 100,000 = 110,000`.
-3.  `((B ⨝ M) ⨝ R) ⨝ S`: Output 10,000 rows. Cost `10,000 + 5,000 = 15,000`.
-4.  **Total Cost: `10,500 + 110,000 + 15,000 = 135,500`**.
+1. `B ⨝ M`: Output 10,000 rows. Cost 10,500. (This is still the cheapest first step).
+2. `(B ⨝ M) ⨝ R`: Output 10,000 rows (since `|R ⨝ B| = 10,000`). Cost `10,000 + 100,000 = 110,000`.
+3. `((B ⨝ M) ⨝ R) ⨝ S`: Output 10,000 rows. Cost `10,000 + 5,000 = 15,000`.
+4. **Total Cost: `10,500 + 110,000 + 15,000 = 135,500`**.
 
 **Path 2: Non-Greedy (starts with `R ⨝ S`)**
-1.  `R ⨝ S`: Output 5,000 rows. Cost `100,000 + 5,000 = 105,000`.
-2.  `(R ⨝ S) ⨝ B`: Output 5,000 rows. Cost `5,000 + 10,000 = 15,000`.
-3.  `((R ⨝ S) ⨝ B) ⨝ M`: Output 5,000 rows. Cost `5,000 + 500 = 5,500`.
-4.  **Total Cost: `105,000 + 15,000 + 5,500 = 125,500`**.
+1. `R ⨝ S`: Output 5,000 rows. Cost `100,000 + 5,000 = 105,000`.
+2. `(R ⨝ S) ⨝ B`: Output 5,000 rows. Cost `5,000 + 10,000 = 15,000`.
+3. `((R ⨝ S) ⨝ B) ⨝ M`: Output 5,000 rows. Cost `5,000 + 500 = 5,500`.
+4. **Total Cost: `105,000 + 15,000 + 5,500 = 125,500`**.
 
 Now the tables have turned. The greedy algorithm chose `B ⨝ M` because it was the cheapest *initial* step. But this choice led to a large intermediate join with the 100,000-row `Reservations` table. The non-greedy path started with a more expensive join, but that join was highly selective, producing a small intermediate result that made all subsequent joins much cheaper. The total cost of the non-greedy path is now lower.
 
@@ -318,15 +322,11 @@ This is the fundamental weakness of the greedy approach. It has tunnel vision. I
 >
 > Using the BuzzDB greedy logic (choose the join with the lowest estimated output rows), what join order will be selected? Explain the step-by-step reasoning. Is it possible for this to be a suboptimal plan? Describe a scenario (in terms of the cost of the second join) where the greedy choice would be worse than the alternative.
 
-## Left-Deep Enumeration with Dynamic Programming
+## Dynamic programming for left-deep trees
 
-The greedy search algorithm from the previous section offers a pragmatic solution to the join ordering problem. By making a series of locally optimal choices—always picking the next join that adds the least immediate cost—it can find a decent plan in polynomial time. This is a huge improvement over exhaustively checking all N! possible join orders. However, this efficiency comes at a price: the plan it finds is not guaranteed to be the globally optimal one. A choice that looks good now might lead to a very expensive intermediate relation later, a costly dead end from which the greedy algorithm cannot backtrack.
+Suppose A joined to B is the cheapest pair. We can accept this fact without deciding that A and B should be joined first. Keep the best way found so far to join A and B, the best way to join A and C, and so on. To consider the triple A, B, C we can now try each of its three pairs with the remaining table.
 
-Consider a four-table join involving tables A, B, C, and D. A greedy algorithm might start with `A ⋈ B` because it is the cheapest two-table join available. But what if this join produces a very large intermediate result, making the subsequent joins `(A ⋈ B) ⋈ C` and `((A ⋈ B) ⋈ C) ⋈ D` far more expensive than they needed to be? Perhaps starting with a slightly more expensive initial join, like `C ⋈ D`, would have produced a tiny intermediate result, leading to a much cheaper overall plan. The greedy approach, by its nature, will never discover this.
-
-To find the true optimal plan, we need a more systematic approach. We need a way to explore the search space more thoroughly than the greedy algorithm, but more intelligently than the brute-force factorial explosion. This is the motivation for using dynamic programming, an algorithmic technique that solves complex problems by breaking them down into a collection of simpler subproblems. The key is to solve each subproblem only once and store its solution. When the same subproblem occurs again, we simply look up its stored solution instead of recomputing it. This combination of recursion (or iteration) and memoization allows us to find an optimal solution without getting lost in the combinatorial wilderness.
-
-Source excerpts:
+The reason for indexing a table of plans by *sets* of relations is that several orders lead to the same set. We must still show under what conditions one plan for a set can take the place of another.
 
 #### `QueryOptimizer::chooseSelingerLeftDeepJoinOrder` in `91-buzzdb.cpp:5565-5636` <a id="ch28-queryoptimizer-chooseselingerlef-5565-5636"></a>
 
@@ -397,75 +397,53 @@ The driver runs both plans and compares their row counts. See [`runImdbJoinOrder
 
 The classic algorithm for join ordering using dynamic programming was pioneered by the System R project, one of the first relational database systems. It systematically builds up optimal plans for larger and larger sets of tables, ensuring that at each stage, we are only working with the best possible building blocks. BuzzDB v91 introduces an implementation of this exact strategy, allowing us to move from the good-enough plans of a heuristic search to the provably optimal plans of a systematic one.
 
-### The Principle of Optimality
+### The principle of optimality
 
-Dynamic programming is only applicable to problems that exhibit what is known as "optimal substructure." This means that an optimal solution to a problem contains within it optimal solutions to its subproblems. The join ordering problem, fortunately, has this property.
-
-Let's state the principle more formally for our use case:
+Suppose a proposed best plan contains a subplan for which we have a cheaper substitute. If replacing the subplan changes neither the result nor the cost of the remaining operations, we have contradicted the assertion that the plan was best.
 
 > **The Principle of Optimality for Join Ordering:** If two plans produce the same intermediate result and are interchangeable as far as the rest of the plan is concerned, we can keep the cheaper one, provided a cheaper child can't make its parent more expensive.
 
-Suppose we're joining `title` (t), `movie_info` (mi), and `cast_info` (ci). Our favorite plan so far is `(t ⋈ mi) ⋈ ci`. Someone shows us a cheaper way to produce the first join, `(mi ⋈ t)`. Can we simply substitute it?
+Suppose we're joining `title` (t), `movie_info` (mi), and `cast_info` (ci). Our favorite plan so far is `(t ⋈ mi) ⋈ ci`. Someone shows us a cheaper way to produce the first join, `(mi ⋈ t)`. Can we substitute it?
 
 If the estimates passed up to the last join are the same and that join doesn't care how the rows arrive, certainly. We pay less for the first join and exactly the same for the second. That's the argument behind keeping a single winner for `{t, mi}`.
 
 Now put a price on order. One plan costs 100 and delivers the rows in no particular order. Another costs 110 and delivers them sorted by movie ID. If the next join needs that order and a sort costs 30, the real choice is between 130 and 110. Throwing away the more expensive child just cost us 20. This is why System R kept track of *interesting orders*, and why we'll come back to physical properties in the Cascades chapter.
 
-### The System R Algorithm: Building Plans Bottom-Up
+### The System R enumeration procedure
 
-Let's start with the simpler, one-winner-per-subset version of the algorithm. We'll assume the parent sees the same estimates and usable properties whichever plan we pick for a subset. Pass `k` builds plans for sets of `k` tables.
+Start with the simpler, one-winner-per-subset version of the algorithm. We'll assume the parent sees the same estimates and usable properties whichever plan we pick for a subset. Pass `k` builds plans for sets of `k` tables.
 
-1.  **Pass 1:** Find the best plans for all subsets of size 1. This is trivial. The "plan" for a single table is simply accessing its data, and the cost is the cost of a table scan. These plans form the building blocks for the next pass.
+1. **Pass 1:** Find the best plans for all subsets of size 1. This is trivial. The "plan" for a single table is accessing its data, and the cost is the cost of a table scan. These plans form the building blocks for the next pass.
 
-2.  **Pass 2:** Find the best plans for all subsets of size 2. To do this, we take every plan from Pass 1 and consider joining it with every other single table. For a subset `{A, B}`, we would generate and cost two candidate plans: `(A ⋈ B)` and `(B ⋈ A)`. We compare their estimated costs and keep only the cheaper one as the optimal plan for the subset `{A, B}`. We repeat this for all possible pairs of tables: `{A, C}`, `{B, C}`, and so on.
+2. **Pass 2:** Find the best plans for all subsets of size 2. To do this, we take every plan from Pass 1 and consider joining it with every other single table. For a subset `{A, B}`, we would generate and cost two candidate plans: `(A ⋈ B)` and `(B ⋈ A)`. We compare their estimated costs and keep only the cheaper one as the optimal plan for the subset `{A, B}`. We repeat this for all possible pairs of tables: `{A, C}`, `{B, C}`, and so on.
 
-3.  **Pass k:** Find the best plans for all subsets of size `k`. We take every optimal plan for a `k-1` table subset (found in the previous pass) and consider joining it with every table not already in that subset. For example, to find the best plan for `{A, B, C}`, we would consider three candidates:
-    *   Take the best plan for `{A, B}` and join it with `C`.
-    *   Take the best plan for `{A, C}` and join it with `B`.
-    *   Take the best plan for `{B, C}` and join it with `A`.
+3. **Pass k:** Find the best plans for all subsets of size `k`. We take every optimal plan for a `k-1` table subset (found in the previous pass) and consider joining it with every table not already in that subset. For example, to find the best plan for `{A, B, C}`, we would consider three candidates:
+    * Take the best plan for `{A, B}` and join it with `C`.
+    * Take the best plan for `{A, C}` and join it with `B`.
+    * Take the best plan for `{B, C}` and join it with `A`.
     We estimate the cost of these three new plans and store only the one with the lowest cost as the optimal plan for the subset `{A, B, C}`.
 
-This process continues until Pass `N` for an N-table join, which generates the optimal plans for the full set of tables. Since we are only considering left-deep trees, the final pass will produce a single optimal plan.
+Consider a chain with edges AB, BC and CD. If Cartesian products are excluded, AC is not a candidate for the first join. Each connected subset is an interval in the chain.
 
-The algorithm relies on a memoization table to store the best plan found so far for each subset of tables. We can visualize the process as systematically filling this table, level by level.
+Suppose we charge one unit for each row a join is estimated to produce and nothing for reading a base table. The estimates need not be the counts of any one database. The charge for a plan includes its children. BuzzDB also charges for scans and for the particular procedure used to join two inputs.
 
-```
-                                     Pass 3
-                                  (Size-3 Subsets)
-                                  /             \
-                                 /               \
-   +----------------------+     /                 \     +----------------------+
-   | best[{A,B,C}] =      | <--+-------------------+---> | best[{A,B,D}] =      |
-   | min cost of:         |   /                     \   | min cost of:         |
-   | (best[{A,B}] ⋈ C)    |  /                       \  | (best[{A,B}] ⋈ D)    |
-   | (best[{A,C}] ⋈ B)    | /                         \ | (best[{A,D}] ⋈ B)    |
-   | (best[{B,C}] ⋈ A)    |/                           \| (best[{B,D}] ⋈ A)    |
-   +----------------------+                             +----------------------+
-            ^                                                     ^
-            | Extends plans from...                               |
-            |                                                     |
-   +----------------------+     +----------------------+     +----------------------+
-   | best[{A,B}] =        |     | best[{A,C}] =        |     | best[{B,C}] =        | ...
-   | min(cost(A⋈B), (B⋈A))|     | min(cost(A⋈C), (C⋈A))|     | min(cost(B⋈C), (C⋈B))|
-   +----------------------+     +----------------------+     +----------------------+
-            ^                             ^                             ^
-            | Extends plans from...       |                             |
-            |                             |                             |
-   +----------------------+     +----------------------+     +----------------------+
-   | best[{A}] =          |     | best[{B}] =          |     | best[{C}] =          | ...
-   | cost(Scan(A))        |     | cost(Scan(B))        |     | cost(Scan(C))        |
-   +----------------------+     +----------------------+     +----------------------+
-
-      Pass 1 (Size-1)               Pass 2 (Size-2)               Pass k (Size-k)
+```lab chain 2
+Estimated costs for A, B, C, D
+Base cost | A: 0 | B: 0 | C: 0 | D: 0
+AB | Estimate 12 | A / B | +12
+BC | Estimate 90 | B / C | +90
+CD | Estimate 8 | C / D | +8
+ABC | Estimate 65 | AB / C | +77
+BCD | Estimate 70 | CD / B | +78
 ```
 
-At each level, the algorithm generates candidate plans but only retains the single best plan for any given *subset* of tables. This aggressive pruning is what makes the search tractable.
+For ABC the two possible charges are 12 + 65 and 90 + 65. We keep 77. For BCD we keep 8 + 70 = 78. The two ways of finishing a left-deep plan cost 77 + 10 and 78 + 10. The smaller is 87. A plan joining AB to CD is not among the candidates.
 
-### Implementing Left-Deep DP in BuzzDB
+### Left-deep enumeration in BuzzDB
 
-The `chooseSelingerLeftDeepJoinOrder` function in BuzzDB v91 is a direct implementation of this bottom-up, pass-based algorithm. Let's dissect how the code maps to the concepts we've just discussed.
+The `chooseSelingerLeftDeepJoinOrder` function in BuzzDB v91 is a direct implementation of this bottom-up, pass-based algorithm. Consider how the code maps to the concepts we've just discussed.
 
-#### Representing Subsets with Bitmasks
+#### Subsets as bit masks
 
 The first challenge is how to efficiently represent and look up subsets of tables. A list of table names would be slow to compare and use as a key. BuzzDB uses a common and highly efficient technique: bitmasks.
 
@@ -477,7 +455,7 @@ For example, in a four-table join on A, B, C, and D, where A is index 0, B is 1,
 - The subset `{A, C}` is represented by `0101` (binary), which is 5 (decimal).
 - The full set `{A, B, C, D}` is represented by `1111` (binary), which is 15 (decimal).
 
-This representation is extremely fast. Checking if a table is in a set is a bitwise AND operation. Adding a table to a set is a bitwise OR. The bitmask itself can be used as an index into an array or vector, giving us O(1) lookup for the memoization table.
+This representation is fast. Checking if a table is in a set is a bitwise AND operation. Adding a table to a set is a bitwise OR. The bitmask itself can be used as an index into an array or vector, giving us O(1) lookup for the memoization table.
 
 In BuzzDB, this setup happens at the beginning of the function:
 
@@ -496,7 +474,7 @@ In BuzzDB, this setup happens at the beginning of the function:
 
 The `bit_index` map stores the mapping from a table's ID to its bit position (0, 1, 2, ...), and the `bitFor` lambda function computes the corresponding mask for a single table.
 
-#### The Memoization Table and State
+#### The entry for a subset
 
 The memoization table, which we called `best` in our conceptual diagram, is implemented as a `std::vector` of [`SelingerDpState` (line 5570)](#ch28-queryoptimizer-chooseselingerlef-5565-5636) objects.
 
@@ -504,20 +482,20 @@ The vector is indexed by the bitmask. `best[mask]` will hold the optimal plan fo
 
 This struct holds everything the algorithm needs to know about a sub-plan: the actual join order, the set of tables included, the estimated statistics (cardinality and size) of the resulting relation, and, most importantly, its total estimated `cost`.
 
-#### The Passes: Building Plans Level by Level
+#### Processing subsets in order of size
 
 The core of the algorithm is a series of nested loops that implement the passes (see [`chooseSelingerLeftDeepJoinOrder`, lines 5581-5629](#ch28-queryoptimizer-chooseselingerlef-5565-5636)).
 
-Let's break this down:
+Break this down:
 - The outer loop, `for (size_t level = ...)` corresponds to the passes. When `level` is 1, we are in Pass 2, extending the size-1 plans to create size-2 plans. When `level` is 2, we are in Pass 3, extending size-2 plans, and so on.
 - The next loop, `for (std::uint64_t mask = ...)` iterates through all possible subsets.
 - The `if` condition `__builtin_popcountll(mask) != static_cast<int>(level)` is the key. `__builtin_popcountll` is a compiler intrinsic that counts the number of set bits in an integer. This line ensures that in the pass for `level`, we only consider extending the optimal plans for subsets of size `level` that we found in the *previous* pass.
 - The innermost loop iterates over all available join predicates (`edges`) to find a new table to join with the current sub-plan (`current`).
 - The final `if` statement is the heart of the dynamic programming logic. It calculates the new mask (`next_mask`) for the larger subset. It then checks if either (a) we have no plan yet for this new subset (`!best[next_mask]`), or (b) the new `candidate` plan is cheaper than the one we currently have stored (`betterSelingerState(...)`). If either is true, it updates the memoization table: `best[next_mask] = candidate`.
 
-#### A Trace of the Algorithm
+#### A trace of the enumeration
 
-To make this concrete, let's trace the first couple of levels for a three-table join on `title` (t), `movie_info` (mi), and `cast_info` (ci). The BuzzDB v91 driver includes detailed tracing that shows exactly this process.
+Consider three tables, `title` (t), `movie_info` (mi) and `cast_info` (ci). The following trace illustrates the passes with round numbers. It is not a transcript of the v091 driver.
 
 **Pass 1 (Initialization):** The algorithm first creates the base plans for each single table.
 
@@ -531,23 +509,23 @@ The `best` array now contains entries for the masks corresponding to `{t}`, `{mi
 
 **Pass 2 (Building 2-Table Plans):** Now, `level` in the outer loop is 1. The code iterates through the three plans we just kept.
 
-1.  **From `{t}`:** It considers joining `t` with `mi` and `ci`.
+1. **From `{t}`:** It considers joining `t` with `mi` and `ci`.
     - `candidate: ({t} ⋈ mi) -> {t, mi} cost=5.06e+06`
     - `candidate: ({t} ⋈ ci) -> {t, ci} cost=5.06e+06`
-2.  **From `{mi}`:** It considers joining `mi` with `t` and `ci`.
+2. **From `{mi}`:** It considers joining `mi` with `t` and `ci`.
     - `candidate: ({mi} ⋈ t) -> {mi, t} cost=1.73e+07`
     - `candidate: ({mi} ⋈ ci) -> {mi, ci} cost=2.97e+07`
-3.  **From `{ci}`:** It considers joining `ci` with `t` and `mi`.
+3. **From `{ci}`:** It considers joining `ci` with `t` and `mi`.
     - `candidate: ({ci} ⋈ t) -> {ci, t} cost=3.87e+07`
     - `candidate: ({ci} ⋈ mi) -> {ci, mi} cost=5.11e+07`
 
 At the end of this evaluation phase, the algorithm has generated six candidate plans for three distinct 2-table subsets. Now it applies the pruning rule: for each subset, keep only the best plan.
 
--   **For `{t, mi}`:** It compares `(t ⋈ mi)` (cost 5.06e+06) with `(mi ⋈ t)` (cost 1.73e+07). The first one is cheaper.
--   **For `{t, ci}`:** It compares `(t ⋈ ci)` (cost 5.06e+06) with `(ci ⋈ t)` (cost 3.87e+07). The first one is cheaper.
--   **For `{mi, ci}`:** It compares `(mi ⋈ ci)` (cost 2.97e+07) with `(ci ⋈ mi)` (cost 5.11e+07). The first one is cheaper.
+- **For `{t, mi}`:** It compares `(t ⋈ mi)` (cost 5.06e+06) with `(mi ⋈ t)` (cost 1.73e+07). The first one is cheaper.
+- **For `{t, ci}`:** It compares `(t ⋈ ci)` (cost 5.06e+06) with `(ci ⋈ t)` (cost 3.87e+07). The first one is cheaper.
+- **For `{mi, ci}`:** It compares `(mi ⋈ ci)` (cost 2.97e+07) with `(ci ⋈ mi)` (cost 5.11e+07). The first one is cheaper.
 
-The trace output reflects this pruning:
+Here are the illustrative costs in the second pass:
 
 ```
 Selinger DP level 2: evaluate every retained 1-table subset
@@ -565,11 +543,11 @@ Selinger DP level 2: evaluate every retained 1-table subset
 
 **Pass 3 (Building 3-Table Plans):** Now `level` is 2. The code iterates through the three optimal 2-table plans we just kept.
 
-1.  **From `{t, mi}`:** It considers joining the plan `(t ⋈ mi)` with the only remaining table, `ci`.
+1. **From `{t, mi}`:** It considers joining the plan `(t ⋈ mi)` with the only remaining table, `ci`.
     - `candidate: ((t ⋈ mi) ⋈ ci) -> {t, mi, ci} cost=1.01e+07`
-2.  **From `{t, ci}`:** It considers joining `(t ⋈ ci)` with `mi`.
+2. **From `{t, ci}`:** It considers joining `(t ⋈ ci)` with `mi`.
     - `candidate: ((t ⋈ ci) ⋈ mi) -> {t, ci, mi} cost=1.01e+07`
-3.  **From `{mi, ci}`:** It considers joining `(mi ⋈ ci)` with `t`.
+3. **From `{mi, ci}`:** It considers joining `(mi ⋈ ci)` with `t`.
     - `candidate: ((mi ⋈ ci) ⋈ t) -> {mi, ci, t} cost=3.22e+07`
 
 Finally, it compares these three candidates for the full subset `{t, mi, ci}` and keeps the best one. In this case, the first two happen to have the same estimated cost, and both are much better than the third. The optimizer keeps one of them as the final plan.
@@ -585,7 +563,13 @@ Selinger DP level 3: evaluate every retained 2-table subset
 
 The algorithm terminates, returning the plan stored in `best[full_mask]`.
 
-### Pruning the Search Space
+> #### True or false?
+>
+> With no required output order and costs depending only on the joined subset and the next table, a dearer plan for the same subset can be discarded.
+>
+> **True.** Any continuation adds the same cost to either plan. Substituting the cheaper prefix cannot make the complete plan dearer.
+
+### Eliminating alternatives
 
 A brute-force search can face `N!` left-deep orders. Greedy search gets around that by committing to a single prefix. Dynamic programming takes a more interesting middle course.
 
@@ -595,13 +579,13 @@ In Pass 2, `(t ⋈ mi)` was cheaper than `(mi ⋈ t)`. In Pass 3, we never even 
 
 How much does this reduce the search? The number of left-deep join trees is N!. The number of states the DP algorithm must explore is related to the number of subsets of tables, which is 2ᴺ. For each subset, it considers joining with roughly N other tables. This gives a time complexity in the neighborhood of O(N * 2ᴺ).
 
-Let's compare these for N=10 tables:
--   **Brute-Force (N!):** 10! = 3,628,800 plans.
--   **Dynamic Programming (≈ N * 2ᴺ):** 10 * 2¹⁰ = 10 * 1,024 = 10,240 states to explore.
+Compare these for N=10 tables:
+- **Brute-Force (N!):** 10! = 3,628,800 plans.
+- **Dynamic Programming (≈ N * 2ᴺ):** 10 * 2¹⁰ = 10 * 1,024 = 10,240 states to explore.
 
-While still exponential, O(2ᴺ) is vastly better than O(N!). This is what makes finding the optimal left-deep plan feasible for joins up to around 15-20 tables. The limit of 62 tables in BuzzDB's implementation is a practical one imposed by the use of a 64-bit integer for the bitmask, not by the algorithm's typical runtime performance. In practice, a query with more than 20 tables would likely take an unacceptably long time to optimize using this method.
+While still exponential, O(2ᴺ) is better than O(N!). This is what makes finding the optimal left-deep plan feasible for joins up to around 15-20 tables. The limit of 62 tables in BuzzDB's implementation is a practical one imposed by the use of a 64-bit integer for the bitmask, not by the algorithm's typical runtime performance. In practice, a query with more than 20 tables would likely take an unacceptably long time to optimize using this method.
 
-The result, as seen in the BuzzDB v91 driver, is a potentially different—and better—plan than the one found by the greedy algorithm, at the cost of a longer optimization time. The final comment in the driver code sums up the fundamental difference perfectly (see [`runImdbJoinOrdering`, lines 7323-7325](#ch28-runimdbjoinordering-7305-7326)).
+The result, as seen in the BuzzDB v91 driver, is a potentially different—and better—plan than the one found by the greedy algorithm, at the cost of a longer optimization time. The final comment in the driver code sums up the difference perfectly (see [`runImdbJoinOrdering`, lines 7323-7325](#ch28-runimdbjoinordering-7305-7326)).
 
 Under those assumptions, we've found a cheapest left-deep plan by estimated cost. What we haven't tried is joining two intermediate results. That brings us to bushy trees.
 
@@ -616,15 +600,13 @@ Under those assumptions, we've found a cheapest left-deep plan by estimated cost
 >
 > **Question:** In Pass 3, when generating plans for the subset {R, S, T}, the algorithm will generate a candidate by joining the best plan for {R, S} with T. Will it also, at any point, generate and cost the candidate plan `((S ⋈ R) ⋈ T)`? Why or why not? Explain how this decision relates to the algorithm's efficiency.
 
-## Expanding the Search: Bushy Tree Enumeration
+## Enumeration of bushy trees
 
-Let's give our dynamic program every advantage. Suppose its estimates are perfect and a single winner per subset really is enough. Even then, there's a question it hasn't answered. What if the best plan isn't left-deep at all?
+Even exact costs cannot help a procedure choose a tree it never constructs. A left-deep tree has a base relation as the right input of every join. Four relations suffice to exhibit the restriction.
 
-Consider a four-table join between `Artists` (A), `Albums` (B), `Tracks` (C), and `Genres` (D). A plausible query might join artists to their albums (`A ⋈ B`) and tracks to their genres (`C ⋈ D`), and then join these two results together on album ID. If the first two joins are highly selective, each producing a small intermediate result, joining them at the end would be very efficient. This plan, `(A ⋈ B) ⋈ (C ⋈ D)`, is "bushy." It has joins on both the left and right side of its root.
+Consider a four-table join between `Artists` (A), `Albums` (B), `Tracks` (C), and `Genres` (D). A plausible query might join artists to their albums (`A ⋈ B`) and tracks to their genres (`C ⋈ D`), and then join these two results together on album ID. If the first two joins are highly selective, each producing a small intermediate result, joining them at the end would be efficient. This plan, `(A ⋈ B) ⋈ (C ⋈ D)`, is "bushy." It has joins on both the left and right side of its root.
 
 A left-deep planner is incapable of discovering this plan. It is forced to build a single linear chain, such as `(((A ⋈ B) ⋈ C) ⋈ D)`. While `A ⋈ B` might still be the best initial join, the next step must join this result with either `C` or `D`. This intermediate join, `(A ⋈ B) ⋈ C`, might be far more expensive and produce a much larger temporary table than the bushy alternative. The restriction to left-deep trees is a heuristic that simplifies the problem, but like all heuristics, it can sometimes miss the best solution.
-
-Source excerpts:
 
 #### `QueryOptimizer::chooseBushyJoinOrder` in `93-buzzdb.cpp:5853-5912` <a id="ch28-queryoptimizer-choosebushyjoinor-5853-5912"></a>
 
@@ -714,7 +696,7 @@ The two searches start with the same statistics. Compare the plans in [`runImdbJ
 
 To find plans like `(A ⋈ B) ⋈ (C ⋈ D)`, we must expand our search. The core idea of dynamic programming—solving small subproblems and using their solutions to build up solutions for larger problems—is still sound. We just need to redefine the "subproblem." Instead of extending a `k-1` table plan, we can construct a plan for a set of tables `S` by joining the optimal plans for any two disjoint subsets, `S1` and `S2`, where `S1 ∪ S2 = S`. This generalization allows the optimizer to explore the full space of possible join trees, including both left-deep and bushy structures.
 
-### From Left-Deep to Bushy
+### Joins between intermediate results
 
 The algorithmic shift from left-deep to bushy enumeration lies in how we define the recursive step. The left-deep approach builds plans of increasing size by adding one table at a time:
 
@@ -728,22 +710,22 @@ The bushy approach is more general. It considers every possible way to partition
 
 This recurrence naturally generates bushy trees. If `OptimalPlan(S1)` is itself a complex join tree and `OptimalPlan(S2)` is also a complex join tree, joining them produces a new, larger tree with subtrees on both its left and right sides. The left-deep plans are merely a special case where one of the subsets, say `S2`, always consists of a single table. Trying every legal partition widens the search to bushy trees. We still need to retain every distinction that matters to a parent. A wider search won't bring back a useful ordering that we threw away in a smaller subset.
 
-Let's make this concrete with our four-table set `{A, B, C, D}`. To find the optimal plan for all four tables, the bushy algorithm must consider every top-level partition of this set. The possible splits are:
+Make this concrete with our four-table set `{A, B, C, D}`. To find the optimal plan for all four tables, the bushy algorithm must consider every top-level partition of this set. The possible splits are:
 
-1.  **Splits of size (1, 3):**
-    *   `{A}` and `{B, C, D}`
-    *   `{B}` and `{A, C, D}`
-    *   `{C}` and `{A, B, D}`
-    *   `{D}` and `{A, B, C}`
+1. **Splits of size (1, 3):**
+    * `{A}` and `{B, C, D}`
+    * `{B}` and `{A, C, D}`
+    * `{C}` and `{A, B, D}`
+    * `{D}` and `{A, B, C}`
 
-2.  **Splits of size (2, 2):**
-    *   `{A, B}` and `{C, D}`
-    *   `{A, C}` and `{B, D}`
-    *   `{A, D}` and `{B, C}`
+2. **Splits of size (2, 2):**
+    * `{A, B}` and `{C, D}`
+    * `{A, C}` and `{B, D}`
+    * `{A, D}` and `{B, C}`
 
 For each of these seven partitions, the algorithm retrieves the pre-computed optimal plans for the two subsets (e.g., `OptimalPlan({A, B})` and `OptimalPlan({C, D})`), estimates the cost of joining them, and keeps track of the partition that yields the lowest total cost. Of course, to find `OptimalPlan({A, B})`, it would have already solved the subproblem of partitioning `{A, B}`, which has only one split: `{A}` and `{B}`. The process builds from single-table plans up to the full query, ensuring that when it considers a partition like `({A, B}, {C, D})`, the plans for `{A, B}` and `{C, D}` are already the best possible plans for those respective subsets.
 
-### Implementing Bushy DP in BuzzDB
+### Bushy enumeration in BuzzDB
 
 BuzzDB's v93 introduces a full bushy join order optimizer in the `chooseBushyJoinOrder` function. This implementation is a direct translation of the generalized dynamic programming recurrence into C++ code, using bitmasks to efficiently represent sets of tables.
 
@@ -753,7 +735,7 @@ The algorithm proceeds level by level, where a "level" corresponds to the number
 
 The outer loop iterates from `level = 2` up to the total number of tables. The inner loop iterates through every possible `mask` (subset). The `__builtin_popcountll` intrinsic efficiently counts the number of set bits, ensuring that in each iteration of the outer loop, we only consider subsets of the correct size. This structure guarantees that when we are computing the best plan for a set of size `k`, the best plans for all subsets smaller than `k` have already been found and stored in the `best` table.
 
-The real magic happens inside this loop, where the algorithm generates all partitions of the current [`mask` (lines 5861-5867)](#ch28-queryoptimizer-choosebushyjoinor-5853-5912).
+For each [`mask` (lines 5861-5867)](#ch28-queryoptimizer-choosebushyjoinor-5853-5912) the loop considers the division of the set into two nonempty parts.
 
 This inner `for` loop is a clever bit-twiddling technique to iterate through all non-empty, proper subsets of `mask`. For each `mask` representing a set `S`, this loop generates a `left_mask` for every possible subset `S1`. The `right_mask` is then simply the remaining tables in `S`, found using the XOR operator (`^`). The condition `left_mask > right_mask` is a small optimization to avoid redundant work; since joining `S1` with `S2` is the same as joining `S2` with `S1`, we only need to consider each pair once.
 
@@ -765,27 +747,45 @@ A leaf node represents a base table scan, with `is_leaf = true`. An interior nod
 
 A left-deep plan like `((A ⋈ B) ⋈ C)` would be structured in memory like this, where every right child is a leaf:
 
-```
-      Join(C)
-     /       \
-  Join(B)   Leaf(C)
- /       \
-Leaf(A)  Leaf(B)
+```scheme tree
+-: Join
+0: Join | 0: C
+0: A | 0: B
 ```
 
 In contrast, a bushy plan like `(A ⋈ B) ⋈ (C ⋈ D)` has an interior node as its right child:
 
-```
-        Join
-       /    \
-   Join(B)   Join(D)
-  /      \   /      \
-Leaf(A) Leaf(B) Leaf(C) Leaf(D)
+```scheme tree
+-: Join ABCD
+0: Join AB | 0: Join CD
+0: A | 0: B | 1: C | 1: D
 ```
 
-By using this generic tree structure, `chooseBushyJoinOrder` can construct any possible join ordering, storing the pointer to the tree's root in the `BushyDpState` for each optimal subproblem.
+The same plan node can refer to two computed inputs. In the four-table example the new choice at the root costs 12 + 8 + 10 = 30.
 
-### Pruning Cross Products
+```lab chain 3
+Estimated costs for A, B, C, D
+Base cost | A: 0 | B: 0 | C: 0 | D: 0
+AB | Estimate 12 | A / B | +12
+BC | Estimate 90 | B / C | +90
+CD | Estimate 8 | C / D | +8
+ABC | Estimate 65 | AB / C | +77
+BCD | Estimate 70 | CD / B | +78
+Root split | BCD / A | AB / CD | ABC / D
+Total cost | 88 | [30] | 87
+Left-deep | (((A B) C) D) | 87
+Unrestricted | ((A B) (C D)) | [30]
+```
+
+The saving of 57 results from replacing a three-table intermediate of 65 rows by the pair CD of 8 rows. It requires no parallel execution.
+
+> #### True or false?
+>
+> The tree `(A join B) join (C join D)` is left-deep, provided both lower joins use nested loops.
+>
+> **False.** The right input of the root is a join. Selecting a particular implementation does not turn it into a base table.
+
+### Excluding Cartesian products
 
 The strategy of partitioning a set of tables `{S}` into `{S1, S2}` is exhaustive, but naively so. It will generate partitions that make no logical sense in the context of the query. For example, in a query `FROM A, B, C, D WHERE A.id = B.id AND C.id = D.id`, the partition `({A, C}, {B, D})` is nonsensical. There is no join predicate connecting the `{A, C}` group to the `{B, D}` group. Joining these two sub-plans would require a Cartesian product, multiplying every row from the first result with every row from the second. Such operations are almost always disastrous for performance.
 
@@ -795,11 +795,11 @@ BuzzDB incorporates a crucial and standard optimization to prune these plans ear
 
 Before the main DP loops, the optimizer calls `equalityEdgesForJoinOrdering` to extract all join conditions from the query's `WHERE` clause. These are stored in a graph-like structure. The `joinEdgesBetweenPlans` function then takes the two sub-plans (for `left_mask` and `right_mask`) and checks if any of these edges connect a table in the left plan to a table in the right plan.
 
-If the function returns an empty list of predicates, it means the two sub-plans are disconnected. The optimizer then immediately discards this partition and moves to the next one, incrementing a `cross_products_pruned` counter. This simple check acts as a powerful filter, dramatically reducing the search space to only "connected" sub-plans. It focuses the optimizer's effort on the small fraction of partitions that correspond to the actual join graph of the query, making the entire process feasible for queries with more than a few tables. The `search_trace` facility in BuzzDB even reports how many cross products were pruned at each level, providing a clear window into how vital this optimization is.
+If the function returns an empty list of predicates, it means the two sub-plans are disconnected. The optimizer then immediately discards this partition and moves to the next one, incrementing a `cross_products_pruned` counter. This simple check acts as a powerful filter, reducing the search space to only "connected" sub-plans. It focuses the optimizer's effort on the small fraction of partitions that correspond to the actual join graph of the query, making the entire process feasible for queries with more than a few tables. The `search_trace` facility in BuzzDB even reports how many cross products were pruned at each level, providing a clear window into how vital this optimization is.
 
-### Complexity and Trade-offs
+### The number of partitions to examine
 
-The ability to find a truly optimal plan comes at a steep price: computational complexity. The search space of bushy trees is vastly larger than that of left-deep trees, and the runtime of the optimizer reflects this.
+The ability to find a truly optimal plan comes at a steep price: computational complexity. The search space of bushy trees is larger than that of left-deep trees, and the runtime of the optimizer reflects this.
 
 The complexity of the left-deep DP algorithm is generally given as **O(N * 2^N)**, where N is the number of tables. For each of the `2^N` subsets of tables, the algorithm iterates through `N` possible tables to join next.
 
@@ -820,29 +820,25 @@ This presents the fundamental trade-off of query optimization: the time spent pl
 
 BuzzDB's v93 design makes this trade-off explicit. The [`runImdbJoinOrdering` (lines 7485-7493)](#ch28-runimdbjoinordering-7483-7509) test harness runs the same complex query through both the left-deep and bushy optimizers, and then compares the results.
 
-It then prints a detailed comparison of the search statistics, the estimated costs, the final plans, and most importantly, the actual wall-clock time to execute each plan. This side-by-side analysis demonstrates that while the bushy search considers far more candidate plans, the potentially superior plan it discovers can lead to faster query execution. By expanding the search to all possible tree shapes, the bushy algorithm provides a powerful tool for finding the best possible execution strategy, provided one is willing to pay the higher optimization cost.
+It then prints a detailed comparison of the search statistics, the estimated costs, the final plans, and most importantly, the actual wall-clock time to execute each plan. This side-by-side analysis demonstrates that while the bushy search considers far more candidate plans, the potentially superior plan it discovers can lead to faster query execution. By expanding the search to all possible tree shapes, the bushy algorithm provides a tool for finding the best possible execution strategy, provided one is willing to pay the higher optimization cost.
 
 ---
 
 #### Check Your Understanding
 
-1.  A query joins five tables: `R, S, T, U, V`. The bushy DP algorithm is at the stage of finding the optimal plan for the subset `{R, S, T, U}`. List all the unique top-level partitions it must consider. (Treat `(S1, S2)` as the same partition as `(S2, S1)`).
-2.  Explain in your own words why the `joinEdgesBetweenPlans` check is not just an optimization but a near-necessity for making bushy enumeration practical. What would happen during optimization without it?
-3.  Imagine a query `A ⋈ B ⋈ C ⋈ D` where the join `B ⋈ C` is a Cartesian product, but all other pairs of tables have valid join conditions. Will the cross-product pruning in BuzzDB prevent the optimizer from ever finding a plan? Why or why not?
+1. A query joins five tables: `R, S, T, U, V`. The bushy DP algorithm is at the stage of finding the optimal plan for the subset `{R, S, T, U}`. List all the unique top-level partitions it must consider. (Treat `(S1, S2)` as the same partition as `(S2, S1)`).
+2. Explain in your own words why the `joinEdgesBetweenPlans` check is not just an optimization but a near-necessity for making bushy enumeration practical. What would happen during optimization without it?
+3. Imagine a query `A ⋈ B ⋈ C ⋈ D` where the join `B ⋈ C` is a Cartesian product, but all other pairs of tables have valid join conditions. Will the cross-product pruning in BuzzDB prevent the optimizer from ever finding a plan? Why or why not?
 
-## Conclusion: Heuristics, Optimality, and Pragmatism
+## How much search is warranted?
 
-Throughout this chapter, we have explored the daunting combinatorial challenge of join ordering. A query optimizer's primary goal is to find an efficient execution plan, and for queries involving multiple joins, the order of those joins is often the single most important factor determining performance. A good plan can be orders of magnitude faster than a bad one. But the search for the "best" plan is itself a costly computation. How much time should an optimizer spend optimizing? Is a guaranteed-optimal plan worth a long wait, or is a "good enough" plan found quickly a better trade-off?
+Suppose enumeration takes a second and saves a tenth of a second on each execution. For a statement executed once we have lost nine tenths of a second. For a plan used a hundred times we have saved nine seconds. The same search with the same result was a poor investment in one case and a good one in the other.
 
-This question lies at the heart of query optimizer design. There is no single correct answer; instead, systems make pragmatic choices, balancing the cost of search with the potential benefit of a better plan. We've seen two major families of algorithms: fast, simple heuristics and more complex, exhaustive dynamic programming approaches. A greedy algorithm makes a series of locally optimal choices, hoping they lead to a globally good result. A dynamic programming algorithm, like the one developed by Selinger et al., systematically builds optimal solutions for ever-larger subproblems, reusing winners wherever the rest of the plan can treat them as interchangeable.
-
-BuzzDB implements both approaches, giving us a unique opportunity to compare them directly on the same query, using the same cost model and statistics. By observing how these different strategies behave, we can develop a more nuanced understanding of the trade-offs involved and see why modern database systems often employ a hybrid approach, choosing their search strategy based on the complexity of the query at hand.
-
-Source excerpts:
+BuzzDB lets us vary the search while retaining the query, the statistics and the method of estimating cost. We can ask how much work was spent choosing the plan as well as how much work the plan specifies.
 
 #### `runImdbJoinOrdering` in `91-buzzdb.cpp:7305-7326` <a id="ch28-runimdbjoinordering-7305-7326"></a>
 
-The two plans can do very different amounts of work, even when they return the same number of rows.
+The two plans can do different amounts of work, even when they return the same number of rows.
 
 ```cpp {7305-7306,7311-7312,7323-7325}
 7305	    db.clearBufferPool();
@@ -917,70 +913,60 @@ For each search, the driver compares its estimated row count with the actual cou
 7556	}
 ```
 
-### Greedy vs. DP in BuzzDB
+### Greedy search and dynamic programming in BuzzDB
 
-A greedy algorithm's appeal is its simplicity and speed. At each step of building a join plan, it asks a simple question: "Of all the tables I haven't yet joined, which one is cheapest to add to my current result?" It adds that table and never looks back. This approach can be very effective, especially if the initial join choices are highly selective and dramatically reduce the size of the intermediate results. However, a greedy strategy can also be shortsighted. A join that looks cheap now might produce a large, awkward intermediate result that makes all subsequent joins much more expensive. It has no mechanism for reconsidering an early decision, even if that decision leads to a dead end.
+A greedy algorithm's appeal is its simplicity and speed. At each step of building a join plan, it asks a simple question: "Of all the tables I haven't yet joined, which one is cheapest to add to my current result?" It adds that table and never looks back. This approach can be effective, especially if the initial join choices are highly selective and reduce the size of the intermediate results. However, a greedy strategy can also be shortsighted. A join that looks cheap now might produce a large, awkward intermediate result that makes all subsequent joins much more expensive. It has no mechanism for reconsidering an early decision, even if that decision leads to a dead end.
 
 Dynamic programming, in contrast, tries each legal way to extend the winners from the previous pass. It doesn't have to build every left-deep tree. If its state captures everything that affects later choices, it can discard dominated alternatives without losing the cheapest plan in that search space. We pay for that bookkeeping in memory and planning time.
 
 The `runImdbJoinOrdering` driver in BuzzDB v91 stages a direct competition between these two strategies. It takes a multi-join query on the IMDB dataset and asks the optimizer to produce a plan using both policies (see [`runImdbJoinOrdering`, lines 7265-7273](#ch28-runimdbjoinordering-7262-7285)).
 
-The results of this experiment are revealing. Let's consider a four-table join between `title` (t), `movie_info` (mi), `cast_info` (ci), and `name` (n). The greedy algorithm, making its locally optimal choices, might produce a plan that joins the two largest tables first. The DP algorithm, with its global perspective, can see that a different starting point, while perhaps slightly more expensive for the first join, enables much cheaper joins later on.
+For illustration, take four relations: `title`, `movie_info`, `cast_info` and `name`. Suppose the two searches give the following orders, costs and planning times. These figures illustrate the comparison, not a timing of the driver.
 
 | Strategy | Join Order | Estimated Cost | Optimizer Time |
 | :--- | :--- | :--- | :--- |
 | Greedy | `((title ⋈ cast_info) ⋈ movie_info) ⋈ name` | 1,215,400,000 | 0.8 ms |
 | Selinger DP | `((movie_info ⋈ title) ⋈ cast_info) ⋈ name` | 452,100,000 | 4.5 ms |
 
-As the table shows, the greedy algorithm was faster *to run*, taking less than a millisecond. However, the plan it produced was nearly three times more expensive than the one found by dynamic programming. The DP algorithm took longer to find its plan—4.5 milliseconds—but this is a tiny investment compared to the enormous savings in query execution time. The DP plan is superior because it identified that joining `movie_info` and `title` first produced a much smaller intermediate result than the greedy choice of `title` and `cast_info`. This smaller intermediate result then flowed through the rest of the plan, keeping the cost of subsequent joins low.
+Here the extra planning takes 3.7 ms. The estimated costs favor the second plan. They are not milliseconds. To determine whether the extra planning paid for itself we would have to time the two executions.
 
-This is a classic example of local versus global optimality. The greedy algorithm fell into a trap, making an early move that seemed good at the time but ultimately led to a much more expensive overall plan. The Selinger DP algorithm, by systematically retaining the best plan for every subset of tables, avoided this trap and found the globally optimal plan within the left-deep search space.
-
-### Left-Deep vs. Bushy in BuzzDB
+### Comparison of left-deep and bushy plans
 
 There's another restriction besides the information we keep for each subset. Our Selinger-style search considers only *left-deep join trees*. A left-deep tree is one where the right-hand child of every join node is always a base table. This structure is efficient to execute because it creates a simple pipeline: the result of one join is immediately fed as the left-hand input to the next. This is particularly well-suited for pipelined hash joins, a common physical join operator.
 
 However, this constraint is limiting. What if the best plan doesn't have a left-deep shape? A *bushy* tree allows the results of two intermediate joins to be joined together. For example, in a four-table join `A ⋈ B ⋈ C ⋈ D`, a bushy plan might join `A ⋈ B` and `C ⋈ D` independently, and then join their results. This can be advantageous if both `A ⋈ B` and `C ⋈ D` are highly selective, producing small intermediate results. The database can compute these two sub-joins, potentially in parallel, before combining them in a final, inexpensive step.
 
-Expanding the dynamic programming algorithm to consider bushy trees is a natural extension, but it dramatically increases the size of the search space. Where the left-deep algorithm considers subsets of tables, the bushy algorithm must consider partitions of each subset. For a set `{A, B, C, D}`, it must consider not only adding one table at a time but also splitting the set into `{A, B}` and `{C, D}` and joining their respective optimal sub-plans.
+Expanding the dynamic programming algorithm to consider bushy trees is a natural extension, but it increases the size of the search space. Where the left-deep algorithm considers subsets of tables, the bushy algorithm must consider partitions of each subset. For a set `{A, B, C, D}`, it must consider not only adding one table at a time but also splitting the set into `{A, B}` and `{C, D}` and joining their respective optimal sub-plans.
 
 BuzzDB v93 implements this bushy DP algorithm and compares it directly against the left-deep Selinger approach. The driver code is nearly identical to the previous version, simply swapping the greedy policy for the bushy one (see [`runImdbJoinOrdering`, lines 7485-7493](#ch28-runimdbjoinordering-7483-7509)).
 
-For many queries, the optimal plan is, in fact, a left-deep tree. In these cases, the bushy algorithm will find the same plan as the Selinger algorithm, albeit after spending more time searching. But for some queries, the additional flexibility of bushy trees unlocks a superior plan.
+Suppose now that the additional partition AB, CD permits the less expensive plan in the following comparison.
 
 | Strategy | Plan Shape | Estimated Cost | Optimizer Time |
 | :--- | :--- | :--- | :--- |
 | Selinger DP | Left-Deep | 452,100,000 | 4.5 ms |
 | Bushy DP | Bushy | 380,500,000 | 21.2 ms |
 
-In this case, the bushy search found a plan that was about 16% cheaper than the best left-deep plan. It achieved this by reordering the joins into a non-linear tree. The optimizer time also increased significantly, from 4.5 ms to over 20 ms, reflecting the much larger search space.
-
-We can visualize the difference in the plan structures:
+The estimated cost falls by about 16 percent. The assumed planning time increases by 16.7 ms. The difference in shape is as follows.
 
 **Left-Deep Plan:**
-```
-      ⋈ (name)
-     /
-    ⋈ (cast_info)
-   /
-  ⋈ (title)
- /
-movie_info
+```scheme tree
+-: Join
+0: Join | 0: name
+0: Join | 0: cast_info
+0: movie_info | 0: title
 ```
 
 **Bushy Plan:**
-```
-        ⋈
-       / \
-      /   \
-     ⋈     ⋈
-    / \   / \
-   mi  t ci  n
+```scheme tree
+-: Join
+0: Join | 0: Join
+0: movie_info | 0: title | 1: cast_info | 1: name
 ```
 
-The bushy plan computes `(movie_info ⋈ title)` and `(cast_info ⋈ name)` as two independent sub-plans and then joins their results. If both of these sub-joins are very selective, this plan can avoid creating a large intermediate result that the left-deep plan might be forced to carry through its pipeline. The trade-off is clear: a more expensive optimization phase for a potentially faster execution phase.
+The second plan joins `cast_info` to `name` before joining either to a title. If very few names qualify, this can save the construction of a large intermediate result.
 
-### Beyond BuzzDB: Real-World Optimizers
+### Limiting the time spent planning
 
 An extra second of planning is a bargain if it saves ten minutes on a nightly job. If the query itself takes a tenth of a second, the customer may have other views.
 
@@ -1004,7 +990,7 @@ Describe a policy your optimizer might use to decide when to use a greedy algori
 
 **Connected subset.** A set of vertices linked by paths that stay inside the set. Two connected children also need a crossing edge if their join must avoid a Cartesian product.
 
-**Left-deep tree.** A plan in which the right child of every join is a base relation. A growing left input makes the [extension step](#ch28-queryoptimizer-chooseselingerlef-5565-5636) particularly simple.
+**Left-deep tree.** A plan in which the right child of every join is a base relation. A growing left input makes the [extension step](#ch28-queryoptimizer-chooseselingerlef-5565-5636) simple.
 
 **Bushy tree.** A join tree that can combine two composite inputs. The [bushy search](#ch28-queryoptimizer-choosebushyjoinor-5853-5912) considers partitions of a set of relations rather than just the last relation added.
 
@@ -1039,6 +1025,13 @@ A query joins employees E to their managers M and to departments D. E and M are 
 1. Give the masks for EM and MD and their union. Why can't the optimizer combine these two subplans as disjoint children of the full join?
 2. Show how assigning bits by table name instead of by reference could cause a valid partial plan to look complete.
 
+### Cumulative Problem: An estimate worth revising
+
+A joins B on film number, B joins C on performer number and C joins D on country. Both end joins are estimated to reduce their inputs sharply. In fact B has many credits per film.
+
+1. Write one bushy and two left-deep plans without Cartesian products. Mark the intermediate results whose estimates depend on the credits per film.
+2. Choose small tables and count rows for each intermediate result. Compare the plans by the sum of those counts. Explain why minimizing that sum need not minimize the peak memory of the hash joins.
+
 ## Recommended Papers
 
 ### The order worth remembering
@@ -1047,7 +1040,7 @@ A query joins employees E to their managers M and to departments D. E and M are 
 
 Patricia G. Selinger et al. *SIGMOD*, 1979.
 
-Find the exception to keeping only the cheapest plan for a subset. Give a later operator that could make the exception worthwhile.
+An ordered scan may cost more than another scan of the same records. Discarding it can oblige a later merge join to sort its input. The two scans are competitors only after we specify the order required of the result.
 
 ### Counting useful splits
 
@@ -1055,4 +1048,4 @@ Find the exception to keeping only the cheapest plan for a subset. Give a later 
 
 Guido Moerkotte and Thomas Neumann. *VLDB*, 2006.
 
-Apply the paper's connected-subgraph approach to the four-table chain. Which candidate partitions would a generate-and-test method have to throw away?
+For the chain A, B, C, D the partition AC, BD fails on both sides. Neither side is connected. Enumerating connected pairs of subgraphs avoids constructing such a candidate.

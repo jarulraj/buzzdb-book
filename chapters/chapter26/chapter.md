@@ -1,8 +1,14 @@
 # Chapter 26: Physical Join Algorithms
 
-Nested loops, hashing, and merging can produce the same pairs of rows. They differ in the preparation they need, the memory they use, and how soon we can see the first pair.
+If three records in one file and four in another have the same join key, an equality join must produce twelve pairs for that key. We can hope to avoid examining many of the pairs that do not match. We cannot avoid returning the twelve if they are what was requested.
 
-## The Join: A Foundational and Expensive Operation
+We shall compare nested loops, hashing and merging by asking three questions. How many pages must be read? What must be kept in memory? How soon can we have the first pair?
+
+> #### What changed in BuzzDB?
+>
+> Return to the [two-input operator of Chapter 11](../chapter11/chapter.md#ch11-unaryoperator-binaryoperator-609-629). In v085 we can give the same equality condition to a [nested loop](#ch26-nestedloopjoinoperator-2982-3035), a [hash join](#ch26-hashjoinoperator-3130-3191) or a [merge](#ch26-sortmergejoinoperator-3274-3330). The three programs differ in what they keep in memory and which pairs they examine.
+
+## The pairs required by a join
 
 In our bookstore, a typical review might read: "I missed my stop twice reading this book." The reviewer is customer 317. The book is number 8042.
 
@@ -92,11 +98,11 @@ The main driver code that executes the same logical IMDB join query using differ
 5638	}
 ```
 
-### What is a Join?
+### Definition of a join
 
 A join is an operation that combines rows from two or more tables to create a new, temporary table. The combination is not random; it's based on a specific condition, typically the equality of values in a common column. For example, we join the `Books` and `Reviews` tables where the `book_id` in `Books` matches the `book_id` in `Reviews`.
 
-Let's consider a simpler university database with two tables: `Students` and `Departments`.
+Consider a simpler university database with two tables: `Students` and `Departments`.
 
 **`Students`**
 | StudentID | Name | DeptID |
@@ -130,7 +136,7 @@ This query instructs the database to find all pairs of rows—one from `Students
 
 Notice that Diana, with a `DeptID` of 30, does not appear in the result because there is no matching department in the `Departments` table. This is the essence of an inner join: only matching pairs are included.
 
-The beauty of a declarative query is that we only specify *what* we want, not *how* the database should compute it. When BuzzDB receives such a query, its first task is to parse and understand this request. The `parseJoinQuery` function is responsible for this initial step. It uses a series of regular expressions to deconstruct the query string into a structured representation. For instance, a pattern like this one is used to find the core components of a `JOIN` clause:
+The text of the query names the tables and specifies the condition on a pair of rows. It does not mention any of the three algorithms. BuzzDB's `parseJoinQuery` uses regular expressions to extract the parts of the request. The following expression recognizes the components of a `JOIN` clause:
 
 ```cpp
 std::regex joinClauseRegex(
@@ -144,14 +150,14 @@ std::regex joinClauseRegex(
 
 This code looks for the `JOIN` keyword, the name of the table to join, the `ON` keyword, and the two columns being compared. The result of this parsing is a `QueryComponents` object, which is a logical plan—a precise, internal description of the user's goal. The database now knows which tables to combine and the condition for combining them. The next, much harder question is: what is the most efficient *physical algorithm* to execute this plan?
 
-### The Problem with the Cross-Product
+### The size of the Cartesian product
 
 How can a database system execute the join we requested? The most direct and conceptually simplest method is a two-step process:
 
-1.  **Generate all possible pairs:** Create a massive intermediate table that contains every possible combination of a row from the first table with a row from the second. This operation is known as the **Cartesian product** (or cross-product). If table R has |R| rows and table S has |S| rows, their Cartesian product, denoted R × S, will have |R| × |S| rows.
-2.  **Filter the result:** Go through this enormous intermediate table and keep only the rows that satisfy the join condition (e.g., `S.DeptID = D.DeptID`).
+1. **Generate all possible pairs:** Create a massive intermediate table that contains every possible combination of a row from the first table with a row from the second. This operation is known as the **Cartesian product** (or cross-product). If table R has |R| rows and table S has |S| rows, their Cartesian product, denoted R × S, will have |R| × |S| rows.
+2. **Filter the result:** Go through this enormous intermediate table and keep only the rows that satisfy the join condition (e.g., `S.DeptID = D.DeptID`).
 
-Let's trace this with our small university example. The `Students` table has 4 rows and the `Departments` table has 2 rows. Their cross-product would contain 4 × 2 = 8 rows:
+Trace this with our small university example. The `Students` table has 4 rows and the `Departments` table has 2 rows. Their cross-product would contain 4 × 2 = 8 rows:
 
 **`Students` × `Departments` (Intermediate Cross-Product)**
 | S.Name | S.DeptID | D.DeptID | D.DeptName |
@@ -169,8 +175,8 @@ In the second step, the system applies the filter `S.DeptID = D.DeptID`. This ch
 
 To understand the scale of the problem, consider a more realistic e-commerce scenario. You have a `Users` table with 1 million users and a `Purchases` table with 100 million purchase records.
 
--   |`Users`| = 1,000,000 (10⁶)
--   |`Purchases`| = 100,000,000 (10⁸)
+- |`Users`| = 1,000,000 (10⁶)
+- |`Purchases`| = 100,000,000 (10⁸)
 
 The size of the cross-product would be:
 
@@ -182,7 +188,7 @@ This is precisely why databases need a suite of sophisticated physical join algo
 
 This function executes the *same logical join query* using different physical strategies (`PhysicalJoinKind`) and times the result. The fact that this is a meaningful experiment implies that the choice of algorithm has a dramatic impact on performance. The goal of a query optimizer is to choose an algorithm that avoids the computational explosion of the cross-product, producing the correct result in seconds or minutes, not millennia. To make that choice, it needs a way to estimate and compare the cost of different strategies.
 
-### A Simple Cost Model for External Algorithms
+### Counting page transfers
 
 To compare different join algorithms, we need a consistent way to measure their performance. In a database system that handles datasets far too large to fit in main memory, the most significant performance bottleneck is not the speed of the CPU, but the time it takes to move data between fast, volatile RAM and slow, persistent disk storage. An algorithm that can minimize these data transfers will almost always be the fastest.
 
@@ -202,7 +208,7 @@ The number of pages a table occupies, `M` or `N`, is a function of the number of
 
 The variable `B` is our most critical resource. It represents the amount of workspace we have in memory. A clever algorithm will use these `B` buffer pages to hold parts of the tables in memory, minimizing the number of times it has to re-read the same data from disk.
 
-Let's apply this cost model to the naive cross-product algorithm. The simplest implementation would use a nested loop:
+Apply this cost model to the naive cross-product algorithm. The simplest implementation would use a nested loop:
 
 ```
 For each tuple r in R:
@@ -213,15 +219,15 @@ For each tuple r in R:
 
 In terms of page I/Os, this translates to:
 
-1.  Scan the outer relation, R. This requires reading all `M` pages of R. Cost: `M`.
-2.  For *each tuple* in R, we must scan the entire inner relation, S, to find potential matches. This means we read all `N` pages of S for every tuple of R. Cost: `|R| * N`.
+1. Scan the outer relation, R. This requires reading all `M` pages of R. Cost: `M`.
+2. For *each tuple* in R, we must scan the entire inner relation, S, to find potential matches. This means we read all `N` pages of S for every tuple of R. Cost: `|R| * N`.
 
 The total cost is `M + |R| * N`. This is even worse than it looks, because `|R|` can be much larger than `M`. A slightly better approach is to iterate on a page-by-page basis:
 
-1.  Read each page of R into an input buffer. Cost: `M`.
-2.  For each page of R, read every page of S into another input buffer to compare all tuple combinations. This means we must read the entire S relation for each page of R. Cost: `M * N`.
+1. Read each page of R into an input buffer. Cost: `M`.
+2. For each page of R, read every page of S into another input buffer to compare all tuple combinations. This means we must read the entire S relation for each page of R. Cost: `M * N`.
 
-The total I/O cost for this **Page-Oriented Nested-Loop Join** is `M + M * N`. For our e-commerce example, with `M = 25,000` pages for `Users` and (let's assume) `N = 1,000,000` pages for `Purchases`, the cost would be `25,000 + (25,000 * 1,000,000) = 25,000,025,000` disk I/Os. This is an astronomical number that confirms our intuition: this algorithm is simply not viable.
+The total I/O cost for this **Page-Oriented Nested-Loop Join** is `M + M * N`. For our e-commerce example, with `M = 25,000` pages for `Users` and (let's assume) `N = 1,000,000` pages for `Purchases`, the cost would be `25,000 + (25,000 * 1,000,000) = 25,000,025,000` disk I/Os. This is an astronomical number that confirms our intuition: this algorithm is not viable.
 
 With this cost model established, our path forward is clear. We must find algorithms that can leverage our `B` buffer pages to avoid the devastating `M * N` term. The rest of this chapter will explore a series of increasingly sophisticated algorithms that do exactly that, turning a computationally impossible problem into a routine and efficient operation.
 
@@ -229,25 +235,21 @@ With this cost model established, our path forward is clear. We must find algori
 
 #### Check Your Understanding
 
-1.  **Conceptual:** A colleague suggests that to simplify the database, you should "denormalize" the university schema by adding the `DeptName` column directly to the `Students` table, eliminating the `Departments` table and the need for joins. What are two potential problems with this approach?
+1. **Conceptual:** A colleague suggests that to simplify the database, you should "denormalize" the university schema by adding the `DeptName` column directly to the `Students` table, eliminating the `Departments` table and the need for joins. What are two potential problems with this approach?
 
-2.  **Calculation:** An airline database has two tables: `Flights` (10 million rows) and `Airports` (5,000 rows).
-    -   A `Flights` tuple is 400 bytes.
-    -   An `Airports` tuple is 200 bytes.
-    -   The disk page size is 4 KB (4096 bytes).
-    -   The database has `B = 102` buffer pages available for a join.
+2. **Calculation:** An airline database has two tables: `Flights` (10 million rows) and `Airports` (5,000 rows).
+    - A `Flights` tuple is 400 bytes.
+    - An `Airports` tuple is 200 bytes.
+    - The disk page size is 4 KB (4096 bytes).
+    - The database has `B = 102` buffer pages available for a join.
 
     Calculate `M` (pages for `Flights`) and `N` (pages for `Airports`). Then, calculate the total I/O cost of joining them using the naive page-oriented nested-loop join algorithm, assuming `Flights` is the outer relation.
 
-## Nested-Loop Joins: The Brute-Force Family
+## Nested-loop joins
 
-Imagine you are tasked with finding all book reviews written by customers from California. Your database has a `Customers` table and a `Reviews` table. The most direct, almost childlike, way to solve this is to pick the first customer, check all of their reviews, then pick the second customer, check all of their reviews, and so on. If you flip the logic, you could pick the first review, look up the customer who wrote it, check their state, then move to the second review, and repeat. This simple, exhaustive, looping approach is the core idea behind the entire family of nested-loop join algorithms.
+For each California customer, examine the entire file of reviews and return those bearing the customer's number. This program has the merit of working when neither file has an index and the records are in no particular order.
 
-This brute-force method is the most fundamental join algorithm. It requires no special data structures like indexes, no pre-sorted data, and no complex in-memory hash tables. Its logic is so straightforward that it can be implemented with just two nested loops, hence the name. This simplicity makes it the ultimate fallback algorithm; it can always produce the correct result, regardless of the data's shape or size.
-
-However, its simplicity comes at a great cost. As we will see, this brute-force approach can be astonishingly slow, often performing orders of magnitude more work than necessary. It serves as a crucial baseline for performance analysis. By understanding its limitations and the pressures that make it inefficient, we can appreciate the clever optimizations that lead to more advanced algorithms. The evolution from a naive nested-loop join to a more practical, memory-aware version is our first step in mastering the art of physical query execution.
-
-Source excerpts:
+It also examines the same review for the first customer, the second, and so on. Suppose we keep a hundred customers in memory while we read the reviews. We make as many comparisons as before, but one reading of the file now serves a hundred customers. The saving is in page transfers. This distinction accounts for several forms of the **nested-loop join**.
 
 #### `NestedLoopJoinOperator` in `85-buzzdb.cpp:2982-3035` <a id="ch26-nestedloopjoinoperator-2982-3035"></a>
 
@@ -338,9 +340,9 @@ Before any join can compare two rows, it needs two inputs. Here `addScan` builds
 4087	        auto& right_scan = addScan(join.input_table_ref_id);
 ```
 
-### Simple Page-Oriented Nested-Loop Join
+### One outer page at a time
 
-Databases don't operate on individual records one by one from disk; that would be far too slow. Instead, they read data in fixed-size blocks called pages. The most basic nested-loop join, therefore, operates at the page level. Let's call the two relations we want to join `R` (the outer relation) and `S` (the inner relation). The algorithm proceeds as follows: for every single page of `R`, it scans every single page of `S`.
+Databases don't operate on individual records one by one from disk; that would be far too slow. Instead, they read data in fixed-size blocks called pages. The most basic nested-loop join, therefore, operates at the page level. Call the two relations we want to join `R` (the outer relation) and `S` (the inner relation). The algorithm proceeds as follows: for every single page of `R`, it scans every single page of `S`.
 
 The process looks like this:
 
@@ -355,54 +357,65 @@ For each page p_r in relation R:
           Add the combined tuple to the output buffer
 ```
 
-This logic is simple but punishingly inefficient. To understand why, let's analyze its cost in terms of I/O operations, which are the most expensive part of any disk-based database operation. Let `M` be the number of pages in the outer relation `R`, and `N` be the number of pages in the inner relation `S`.
+This logic is simple but punishingly inefficient. Analyze its cost in terms of I/O operations, which are the most expensive part of any disk-based database operation. Let `M` be the number of pages in the outer relation `R`, and `N` be the number of pages in the inner relation `S`.
 
-1.  **Outer Loop:** The algorithm must read every page of the outer relation `R` exactly once. This costs `M` page reads.
-2.  **Inner Loop:** For *each* of the `M` pages of `R`, the algorithm must read the *entire* inner relation `S`. This means the inner loop performs `N` page reads, and it does so `M` times. This costs `M * N` page reads.
+1. **Outer Loop:** The algorithm must read every page of the outer relation `R` exactly once. This costs `M` page reads.
+2. **Inner Loop:** For *each* of the `M` pages of `R`, the algorithm must read the *entire* inner relation `S`. This means the inner loop performs `N` page reads, and it does so `M` times. This costs `M * N` page reads.
 
 Combining these, the total I/O cost for a simple page-oriented nested-loop join is:
 
 > **Cost<sub>SNLJ</sub> = M + (M × N)**
 
-Let's plug in some realistic numbers. Suppose `R` is a `Departments` table with 1,000 pages (`M = 1,000`) and `S` is an `Employees` table with 50,000 pages (`N = 50,000`). The total I/O cost would be `1,000 + (1,000 * 50,000) = 50,001,000` disk I/Os. If each I/O takes just 1 millisecond, this join would take over 13 hours to complete. This is clearly unacceptable for all but the smallest tables. The algorithm spends the vast majority of its time repeatedly re-reading the inner table `S` from disk, an incredibly wasteful process.
+Plug in some realistic numbers. Suppose `R` is a `Departments` table with 1,000 pages (`M = 1,000`) and `S` is an `Employees` table with 50,000 pages (`N = 50,000`). The total I/O cost would be `1,000 + (1,000 * 50,000) = 50,001,000` disk I/Os. If each I/O takes just 1 millisecond, this join would take over 13 hours to complete. This is clearly unacceptable for all but the smallest tables. The algorithm spends the vast majority of its time repeatedly re-reading the inner table `S` from disk, an incredibly wasteful process.
 
-### The Block Nested-Loop Join Improvement
+### Several outer pages at a time
 
-The glaring weakness of the simple nested-loop join is its inefficient use of memory. It only uses two small buffers: one for a single page of `R` and one for a single page of `S`. In any modern system, we have far more memory available. The first major optimization, the Block Nested-Loop Join (BNLJ), leverages this available memory to drastically reduce the number of times we must scan the inner relation.
+The glaring weakness of the simple nested-loop join is its inefficient use of memory. It only uses two small buffers: one for a single page of `R` and one for a single page of `S`. In any modern system, we have far more memory available. The first major optimization, the Block Nested-Loop Join (BNLJ), leverages this available memory to reduce the number of times we must scan the inner relation.
 
 Instead of reading the outer relation one page at a time, BNLJ reads a "block" of pages from `R` into memory. It then scans the inner relation `S` once against this entire in-memory block. By processing multiple pages of `R` for each scan of `S`, we cut down on the most expensive part of the algorithm.
 
-Let's assume the database has `B` pages of memory available for the join. We can use one page as an input buffer for the inner relation `S`, one page as an output buffer for the results, and the remaining `B-2` pages to hold a block of the outer relation `R`.
+Suppose the database has `B` pages of memory available for the join. We can use one page as an input buffer for the inner relation `S`, one page as an output buffer for the results, and the remaining `B-2` pages to hold a block of the outer relation `R`.
 
 The improved algorithm is:
 
-1.  Read a block of `B-2` pages from `R` into memory.
-2.  Scan the entire inner relation `S`, page by page.
-3.  For each page of `S`, compare all its tuples against all the tuples from the `R`-block currently in memory. Write any matching pairs to the output buffer.
-4.  Repeat until all pages of `R` have been processed.
+1. Read a block of `B-2` pages from `R` into memory.
+2. Scan the entire inner relation `S`, page by page.
+3. For each page of `S`, compare all its tuples against all the tuples from the `R`-block currently in memory. Write any matching pairs to the output buffer.
+4. Repeat until all pages of `R` have been processed.
 
-Now, let's re-evaluate the I/O cost. The cost of reading `R` is still `M`, since we must scan it once. The crucial difference is the cost of reading `S`. We no longer read `S` once for every page of `R`, but once for every *block* of `R`. The number of blocks in `R` is `ceil(M / (B-2))`. Therefore, the total I/O cost is:
+Re-evaluate the I/O cost. The cost of reading `R` is still `M`, since we must scan it once. The difference is the cost of reading `S`. We no longer read `S` once for every page of `R`, but once for every *block* of `R`. The number of blocks in `R` is `ceil(M / (B-2))`. Therefore, the total I/O cost is:
 
 > **Cost<sub>BNLJ</sub> = M + (⌈M / (B - 2)⌉ × N)**
 
-This seemingly small change has a dramatic effect. Let's revisit our example with `M = 1,000` pages for relation `R` and `N = 50,000` pages for relation `S`. Assume we have a modest `B = 102` pages of memory available. This gives us `B-2 = 100` pages for our block of the outer relation.
+This seemingly small change has a dramatic effect. Consider our example with `M = 1,000` pages for relation `R` and `N = 50,000` pages for relation `S`. Assume we have a modest `B = 102` pages of memory available. This gives us `B-2 = 100` pages for our block of the outer relation.
 
 **Case 1: `R` is the outer relation**
 
-*   Number of blocks of `R` = `ceil(1,000 / 100)` = 10 blocks.
-*   We will scan `R` once and `S` a total of 10 times.
-*   Cost = `M + (10 * N)` = `1,000 + (10 * 50,000)` = `501,000` I/Os.
+* Number of blocks of `R` = `ceil(1,000 / 100)` = 10 blocks.
+* We will scan `R` once and `S` a total of 10 times.
+* Cost = `M + (10 * N)` = `1,000 + (10 * 50,000)` = `501,000` I/Os.
 
-This is a 100-fold improvement over the simple nested-loop join! The query that would have taken 13 hours now might take less than 10 minutes.
+```lab costs 4
+R: 1000 pages, S: 50000 pages, 102 buffers
+Block capacity | 100 pages
+Page loop: 50001000 reads
+Block R first: 501000 reads
+Block S first: 550000 reads
+Two-pass hash: 153000 I/Os
+```
+
+The block loop reserves two buffers and uses the rest for its outer block. The hash estimate charges one read and one write for partitioning and one read to join. It applies only if the build partitions fit. These are page costs, not counters taken from the in-memory join operators.
+
+The estimated number of page transfers falls by a factor of about 100. The ratio of elapsed times need not be the same.
 
 This formula also reveals a critical heuristic for query optimization: the choice of the outer relation matters immensely. What happens if we mistakenly choose the larger relation, `S`, as the outer one?
 
 **Case 2: `S` is the outer relation**
 
-*   Here, `M = 50,000` and `N = 1,000`.
-*   Number of blocks of `S` = `ceil(50,000 / 100)` = 500 blocks.
-*   We will scan `S` once and `R` a total of 500 times.
-*   Cost = `M + (500 * N)` = `50,000 + (500 * 1,000)` = `550,000` I/Os.
+* Here, `M = 50,000` and `N = 1,000`.
+* Number of blocks of `S` = `ceil(50,000 / 100)` = 500 blocks.
+* We will scan `S` once and `R` a total of 500 times.
+* Cost = `M + (500 * N)` = `50,000 + (500 * 1,000)` = `550,000` I/Os.
 
 | Scenario | Outer Relation | Inner Relation | I/O Cost |
 | :--- | :--- | :--- | :--- |
@@ -411,18 +424,18 @@ This formula also reveals a critical heuristic for query optimization: the choic
 
 While both are vast improvements over the naive algorithm, choosing the smaller relation as the outer one results in fewer I/Os. The cost of the initial scan of the outer relation (`M`) is dwarfed by the repeated scans of the inner relation. Therefore, the primary goal is to minimize the number of times the inner relation is read, which is achieved by making the outer relation the smaller of the two.
 
-### BuzzDB's Implementation: A Memory-Sized Block
+### Choice of block size in BuzzDB
 
 The Block Nested-Loop Join is a general algorithm that works with any amount of available buffer memory `B`. BuzzDB implements a common and highly effective variant of this algorithm in its `NestedLoopJoinOperator`. This implementation operates under an optimistic but powerful assumption: that we have enough memory to read the *entire* inner relation into a single, memory-sized block.
 
-Let's examine the `open()` method of [`NestedLoopJoinOperator` (lines 2982-2989)](#ch26-nestedloopjoinoperator-2982-3035), which is called once to initialize the join process.
+Consider the `open()` method of [`NestedLoopJoinOperator` (lines 2982-2989)](#ch26-nestedloopjoinoperator-2982-3035), which is called once to initialize the join process.
 
 The logic here is direct and revealing. The operator first opens its two children in the query plan (`input_left` and `input_right`). Then, in the `while` loop from lines 2986-2988, it fully consumes the right input. It calls `input_right->next()` repeatedly until the inner relation is exhausted, copying each tuple into the `rightTuples` member variable, which is a `std::vector`. This step is called **materialization**—the operator creates a complete, in-memory copy of the inner relation before it even looks at the first tuple of the outer relation.
 
 This approach is equivalent to a Block Nested-Loop Join where the block size (`B-2`) is large enough to hold all `N` pages of the inner relation. In this best-case scenario, the cost formula simplifies dramatically.
 
-1.  **Materialize Inner Relation:** Read all `N` pages of the inner relation `S` into memory. Cost: `N` I/Os.
-2.  **Scan Outer Relation:** Read all `M` pages of the outer relation `R` once. For each tuple from `R`, probe the in-memory `rightTuples` vector to find matches. This requires no further disk I/O. Cost: `M` I/Os.
+1. **Materialize Inner Relation:** Read all `N` pages of the inner relation `S` into memory. Cost: `N` I/Os.
+2. **Scan Outer Relation:** Read all `M` pages of the outer relation `R` once. For each tuple from `R`, probe the in-memory `rightTuples` vector to find matches. This requires no further disk I/O. Cost: `M` I/Os.
 
 The total I/O cost for BuzzDB's implementation is simply:
 
@@ -443,23 +456,29 @@ This implementation is simple and fast, provided its core assumption holds. If t
 | **Memory Requirement** | `B` pages (a configurable, limited amount). | Enough RAM to hold the entire inner relation. |
 | **I/O Cost** | `M + (⌈M / (B - 2)⌉ × N)` | `M + N` (if inner relation fits in memory) |
 
-### Conceptual Variant: Indexed Nested-Loop Join
+> #### True or false?
+>
+> In v085, repeating the inner loop once per outer tuple entails scanning the inner file once per outer tuple.
+>
+> **False.** The operator saves the inner tuples in memory. It traverses that collection repeatedly but reads the input stream once.
 
-The Block Nested-Loop Join is a powerful improvement over the naive version, but it still relies on full scans of the inner relation. Even in BuzzDB's optimized case, for each outer tuple, we perform a linear scan over the in-memory `rightTuples` vector. If we could avoid this full scan and instead jump directly to the matching inner tuples, we could achieve even better performance. This is exactly what the Indexed Nested-Loop Join (INLJ) does.
+### Use of an index on the inner relation
+
+The Block Nested-Loop Join is an improvement over the naive version, but it still relies on full scans of the inner relation. Even in BuzzDB's optimized case, for each outer tuple, we perform a linear scan over the in-memory `rightTuples` vector. If we could avoid this full scan and instead jump directly to the matching inner tuples, we could achieve even better performance. This is exactly what the Indexed Nested-Loop Join (INLJ) does.
 
 This algorithm is not yet implemented in BuzzDB's join logic, but it is a standard and essential technique in most database systems. INLJ requires that an index—typically a B+ Tree—exists on the join attribute of the inner relation `S`.
 
-The algorithm is elegantly simple:
+The algorithm is simple:
 
-1.  For each tuple `t_r` in the outer relation `R`:
-2.  Take the value of the join attribute from `t_r`.
-3.  Use this value to perform a lookup in the index on `S`.
-4.  For each matching tuple `t_s` found via the index, combine it with `t_r` and add it to the result.
+1. For each tuple `t_r` in the outer relation `R`:
+2. Take the value of the join attribute from `t_r`.
+3. Use this value to perform a lookup in the index on `S`.
+4. For each matching tuple `t_s` found via the index, combine it with `t_r` and add it to the result.
 
-This approach replaces a full, expensive scan of `S` with a series of very fast, targeted index probes. The I/O cost changes accordingly.
+This approach replaces a full, expensive scan of `S` with a series of fast, targeted index probes. The I/O cost changes accordingly.
 
--   We still need to scan the outer relation `R` once. Cost: `M` I/Os.
--   For each tuple in `R`, we perform an index probe. Let `|R|` be the total number of tuples in `R`, and let `C` be the average I/O cost of a single index probe (typically 2-4 I/Os for a B+ tree). The total cost for all probes is `|R| * C`.
+- We still need to scan the outer relation `R` once. Cost: `M` I/Os.
+- For each tuple in `R`, we perform an index probe. Let `|R|` be the total number of tuples in `R`, and let `C` be the average I/O cost of a single index probe (typically 2-4 I/Os for a B+ tree). The total cost for all probes is `|R| * C`.
 
 The total I/O cost for an Indexed Nested-Loop Join is:
 
@@ -471,20 +490,18 @@ This can be a phenomenal improvement. If `R` has 10,000 tuples and an index prob
 
 #### Check Your Understanding
 
-1.  **Scenario Analysis:** When would an Indexed Nested-Loop Join (INLJ) likely be a better choice than a Block Nested-Loop Join (BNLJ)? Conversely, describe a scenario where BNLJ, especially a memory-based one like BuzzDB's, might outperform INLJ.
-2.  **Design Question:** Consider the cost formula for INLJ: `M + (|R| × C)`. The cost `C` for an index probe can vary significantly if the index is *clustered* (where the data is stored in the order of the index key) versus *unclustered* (where the index points to data scattered across the heap). How would this difference affect the performance of an INLJ, and when might it push the optimizer to choose a different join algorithm?
+1. **Scenario Analysis:** When would an Indexed Nested-Loop Join (INLJ) likely be a better choice than a Block Nested-Loop Join (BNLJ)? Conversely, describe a scenario where BNLJ, especially a memory-based one like BuzzDB's, might outperform INLJ.
+2. **Design Question:** Consider the cost formula for INLJ: `M + (|R| × C)`. The cost `C` for an index probe can vary significantly if the index is *clustered* (where the data is stored in the order of the index key) versus *unclustered* (where the index points to data scattered across the heap). How would this difference affect the performance of an INLJ, and when might it push the optimizer to choose a different join algorithm?
 
 ---
 
 The nested-loop family provides a robust, if sometimes slow, foundation for executing joins. Its performance hinges entirely on minimizing I/O by using memory effectively, either by blocking or by leveraging indexes. However, when tables are large and no suitable indexes are available, even the best BNLJ can be too slow. This pressure forces us to consider entirely different strategies that avoid repeated scans, leading us to the more advanced sort-based and hash-based join algorithms.
 
-## Hash Join: Partitioning for Speed
+## Hash join
 
-The brute-force approach of the nested-loop join feels unsatisfying. Comparing every single tuple from one table with every tuple from another is thorough, but it's also profoundly inefficient, especially as tables grow. If we are joining a table of one million book reviews with a table of one hundred thousand authors, the block nested-loop join might perform billions of comparisons. Surely, we can do better. The key insight is that for an equi-join, where we are matching `R.A = S.B`, we are only interested in tuples that could *possibly* match. A review written by author #57 can never join with a tuple for author #101. If we could somehow pre-process the tables and group all the tuples by their join key value, we could limit our comparisons to just the tuples within each group.
+A review by customer 317 cannot match customer 418. Can we avoid making the comparison? If the customer numbers are equal, the results of applying the same hash function to them must be equal. The converse need not hold.
 
-This is the classic "divide and conquer" strategy. Instead of tackling the entire join at once, we break the problem into smaller, independent subproblems. If we can partition the `Reviews` table into buckets based on `author_id` and do the same for the `Authors` table, then the problem of joining the two giant tables is reduced to joining many small pairs of buckets—a much more manageable task. The most effective tool in a database system's arsenal for this kind of partitioning is hashing. A hash function can take a join key as input and deterministically produce a bucket number. By applying the same hash function to the join keys from both tables, we can guarantee that all tuples with the same key value will land in the same bucket. This simple, powerful idea is the foundation of the hash join algorithm.
-
-Source excerpts:
+Store the customer records in buckets by hash value. For a review we need examine only the corresponding bucket, but we must still compare customer numbers there. If a bucket contains several qualifying records, finding one of them does not discharge our obligation to find the others.
 
 #### `HashJoinOperator` in `85-buzzdb.cpp:3130-3191` <a id="ch26-hashjoinoperator-3130-3191"></a>
 
@@ -575,87 +592,81 @@ In the hash join branch, `*rootOp` and `right_scan` become the two inputs. The n
 
 See [`runImdbPhysicalJoin` (lines 5612-5638)](#ch26-runimdbphysicaljoin-5612-5638).
 
-### The Core Idea: Divide and Conquer with Hashing
+### Buckets of possible matches
 
-The hash join algorithm operates in two distinct phases. First, in the **build** or **partitioning** phase, the system scans one of the tables (ideally the smaller one) and uses a hash function `h(key)` on the join attribute to build an in-memory hash table. This hash table acts as our set of partitions. Second, in the **probe** phase, the system scans the second table. For each tuple, it applies the same hash function `h(key)` to its join attribute and probes the hash table to find the corresponding bucket. It then only needs to compare the tuple against the (much smaller) set of tuples found in that bucket.
+In the **build** phase we make the hash table from one input. In the **probe** phase we look up the keys of the other input. This description assumes the table fits in memory. Partitioning both files on disk to make smaller joins that will fit is a further operation.
 
-Imagine we are joining a `Sales (order_id, customer_id, amount)` table with a `Customers (customer_id, name, state)` table on `customer_id`. The hash join process would look something like this:
+Suppose we are joining a `Sales (order_id, customer_id, amount)` table with a `Customers (customer_id, name, state)` table on `customer_id`. The hash join process would look something like this:
 
-```
-             +--------------------+
-Sales(R) --> |                    | -- h(S.customer_id) --> Partition S0 (cust_id: 101, 404)
-             |   Hash Function    |
-Customers(S)>|     h(key)         | -- h(S.customer_id) --> Partition S1 (cust_id: 202)
-             |                    |
-             +--------------------+ -- h(S.customer_id) --> Partition S2 (cust_id: 303)
-                                  |
-                                  ...
-                                  |
-             +--------------------+ -- h(R.customer_id) --> Partition R0 (cust_id: 101, 404)
-Sales(R) --> |                    |
-             |   Hash Function    | -- h(R.customer_id) --> Partition R1 (cust_id: 202)
-Customers(S)>|     h(key)         |
-             |                    | -- h(R.customer_id) --> Partition R2 (cust_id: 303)
-             +--------------------+
+```scheme tree
+-: Partition both inputs with the same h
+0: R0 and S0 | 0: R1 and S1 | 0: R2 and S2
+0: 101 and 404 | 1: 202 | 2: 303
 ```
 
 Once partitioned, the problem is simplified. We only need to perform joins on corresponding partitions: join `R0` with `S0`, `R1` with `S1`, and so on. We have successfully avoided comparing any tuple in `R0` with a tuple in `S1` or `S2`, because we know from the hash function that their join keys cannot possibly match.
 
 This partitioning strategy is the heart of the algorithm's efficiency. In BuzzDB, the `executeJoinQuery` function can be configured to use different physical join algorithms. When `PhysicalJoinKind::HashJoin` is selected, it constructs a `HashJoinOperator` to execute the query. This operator implements a classic in-memory version of the two-phase hash join, providing a concrete example of how this powerful algorithm works in practice.
 
-### Phase 1: The Build Phase
+### Building the hash table
 
 The first phase of a hash join is dedicated to preparation. The goal is to process one of the input relations—the "build" input—and organize its tuples into a structure that allows for fast lookups. In an in-memory hash join, this structure is a hash table. The entire build phase must complete before the join can produce its first output tuple, making it a "blocking" operation.
 
-In BuzzDB, the `HashJoinOperator` performs this work entirely within its `open()` method. This method is called once at the beginning of query execution, before any calls to [`next()` (lines 3130-3144)](#ch26-hashjoinoperator-3130-3191). Let's examine its structure.
+In BuzzDB, the `HashJoinOperator` performs this work entirely within its `open()` method. This method is called once at the beginning of query execution, before any calls to [`next()` (lines 3130-3144)](#ch26-hashjoinoperator-3130-3191). Consider its structure.
 
 The logic is direct and purposeful. After initializing its child operators (lines 3131-3132), the operator enters a loop at line 3135 that consumes the *entire* right-hand input. By convention, the right input is chosen as the build input. For each tuple retrieved from `input_right`, the following happens:
 
-1.  **Key Extraction**: A `HashJoinKey` is constructed from the join attribute of the right tuple. This `HashJoinKey` is a small wrapper struct that can hold an integer, float, or string value, and it defines equality (`==`) and hashing behavior, which are essential for its use in a C++ `unordered_map`.
-2.  **Hash Table Insertion**: The `hash_table` is accessed using the newly created key. The `[]` operator on `std::unordered_map` finds the bucket corresponding to the key or creates a new one if it doesn't exist. The entire right tuple is then moved into the vector of tuples associated with that key (lines 3140-3141).
+1. **Key Extraction**: A `HashJoinKey` is constructed from the join attribute of the right tuple. This `HashJoinKey` is a small wrapper struct that can hold an integer, float, or string value, and it defines equality (`==`) and hashing behavior, which are essential for its use in a C++ `unordered_map`.
+2. **Hash Table Insertion**: The `hash_table` is accessed using the newly created key. The `[]` operator on `std::unordered_map` finds the bucket corresponding to the key or creates a new one if it doesn't exist. The entire right tuple is then moved into the vector of tuples associated with that key (lines 3140-3141).
 
 The [`hash_table` (lines 3110-3114)](#ch26-hashjoinoperator-3110-3114) itself is the central data structure for the operator.
 
-This declaration reveals a crucial detail: the value associated with each key is not a single tuple, but a `std::vector` of tuples. This is because the join key is not guaranteed to be unique. Multiple tuples in the build relation might have the same join key value (e.g., many sales orders for the same customer). The hash table must be able to store all of them.
+This declaration reveals a detail: the value associated with each key is not a single tuple, but a `std::vector` of tuples. This is because the join key is not guaranteed to be unique. Multiple tuples in the build relation might have the same join key value (e.g., many sales orders for the same customer). The hash table must be able to store all of them.
 
 After the `while` loop finishes, the `input_right` operator is closed (line 3144), and the `hash_table` in memory contains every single tuple from the right relation, perfectly partitioned by the join key. The build phase is complete. The operator is now primed and ready for the probe phase. The main constraint, and the reason this is an "in-memory" implementation, is that this entire hash table must fit within the system's available RAM. If the right relation is too large, this approach will fail.
 
-### Phase 2: The Probe Phase
+### Probing the hash table
 
 With the hash table fully built, the operator is ready to produce results. The probe phase begins when the query executor starts calling the `next()` method on the `HashJoinOperator`. This phase scans the second relation—the "probe" input—one tuple at a time and uses the hash table to find matching tuples from the build input.
 
 The logic in BuzzDB's `next()` method orchestrates this process. It's designed as a state machine that can resume where it left off with each call, emitting one joined tuple at a time (see [`HashJoinOperator`, lines 3153-3191](#ch26-hashjoinoperator-3130-3191)).
 
-Let's trace the execution flow. The outer `while(true)` loop runs until a joined tuple is produced or the inputs are exhausted. The inner `while` loop (lines 3158-3180) is responsible for finding the next batch of matches for a given left-side tuple.
+Trace the execution flow. The outer `while(true)` loop runs until a joined tuple is produced or the inputs are exhausted. The inner `while` loop (lines 3158-3180) is responsible for finding the next batch of matches for a given left-side tuple.
 
-1.  **Get a Probe Tuple**: The loop first checks if it has finished processing the matches for the current left tuple (`current_left_tuple`). If so, it calls `input_left->next()` (line 3160) to fetch the next tuple from the probe relation. If there are no more left tuples, the join is complete, and the method returns `false`.
+1. **Get a Probe Tuple**: The loop first checks if it has finished processing the matches for the current left tuple (`current_left_tuple`). If so, it calls `input_left->next()` (line 3160) to fetch the next tuple from the probe relation. If there are no more left tuples, the join is complete, and the method returns `false`.
 
-2.  **Probe the Hash Table**: Once a new left tuple is available, its join key is extracted and used to probe the hash table with `hash_table.find()` (line 3169). This is the critical step. Thanks to the hash table's near-constant-time lookup, this operation is extremely fast.
+2. **Probe the Hash Table**: Once a new left tuple is available, its join key is extracted and used to probe the hash table with `hash_table.find()` (line 3169). This is the step. Thanks to the hash table's near-constant-time lookup, this operation is fast.
 
-3.  **Handle the Result**:
-    *   **No Match**: If `find()` returns an iterator to the end of the map (`matches == hash_table.end()`), it means no tuples in the build relation have this key. The operator simply `continue`s to the top of the loop to fetch the next left tuple.
-    *   **Match Found**: If a match is found, `matching_right_tuples` is updated to point to the vector of matching tuples from the build side (line 3178), and `matching_right_tuple_index` is reset to `0`. The inner loop now terminates.
+3. **Handle the Result**:
+    * **No Match**: If `find()` returns an iterator to the end of the map (`matches == hash_table.end()`), it means no tuples in the build relation have this key. The operator simply `continue`s to the top of the loop to fetch the next left tuple.
+    * **Match Found**: If a match is found, `matching_right_tuples` is updated to point to the vector of matching tuples from the build side (line 3178), and `matching_right_tuple_index` is reset to `0`. The inner loop now terminates.
 
-4.  **Produce Output**: The code now has a `current_left_tuple` and a non-empty list of `matching_right_tuples`. It takes the next available right tuple from the list (line 3183), combines it with the left tuple to form the `current_output`, sets `has_next` to `true`, and returns `true`.
+4. **Produce Output**: The code now has a `current_left_tuple` and a non-empty list of `matching_right_tuples`. It takes the next available right tuple from the list (line 3183), combines it with the left tuple to form the `current_output`, sets `has_next` to `true`, and returns `true`.
 
-The next time `next()` is called, the inner loop condition at line 3158 will be false, as there are still more matching right tuples to process. The operator will simply proceed to line 3182, emit the next joined pair, and return. This continues until all tuples in `matching_right_tuples` have been paired with `current_left_tuple`. Only then will the operator fetch a new tuple from the left input, restarting the probe cycle. This elegant state management allows the operator to correctly handle many-to-many relationships within the iterator model.
+The next time `next()` is called, the inner loop condition at line 3158 will be false, as there are still more matching right tuples to process. The operator will proceed to line 3182, emit the next joined pair, and return. This continues until all tuples in `matching_right_tuples` have been paired with `current_left_tuple`. Only then will the operator fetch a new tuple from the left input, restarting the probe cycle. This elegant state management allows the operator to correctly handle many-to-many relationships within the iterator model.
 
-### Cost and Memory Analysis
+> #### True or false?
+>
+> If the build side contains two matches for a probe row, the v085 hash join must retain enough information to return both pairs.
+>
+> **True.** A matching key locates a collection of rows. Replacing the earlier row by the later one would discard a pair.
 
-The performance of hash join is what makes it a favorite of query optimizers. Its I/O cost is typically linear with the size of the input tables, a dramatic improvement over the quadratic complexity of a simple nested-loop join.
+### Memory requirements and cost
+
+The performance of hash join is what makes it a favorite of query optimizers. Its I/O cost is typically linear with the size of the input tables, an improvement over the quadratic complexity of a simple nested-loop join.
 
 For the **in-memory hash join** implemented in BuzzDB, the cost analysis is straightforward. Let `M` be the number of pages in the build relation (R) and `N` be the number of pages in the probe relation (S).
 
-*   **Build Phase**: We must read the entire relation R to build the hash table. This costs `M` page I/Os.
-*   **Probe Phase**: We must read the entire relation S to probe the hash table. This costs `N` page I/Os.
+* **Build Phase**: We must read the entire relation R to build the hash table. This costs `M` page I/Os.
+* **Probe Phase**: We must read the entire relation S to probe the hash table. This costs `N` page I/Os.
 
 The total I/O cost is simply **M + N**. This is typically the lowest possible cost for a join, as we have to read both tables at least once. The main constraint is memory: the hash table for relation R, including overhead, must fit entirely in the available buffer pool. A smart query optimizer will always choose the smaller of the two relations as the build input to minimize this memory footprint.
 
 What if even the smaller relation is too large to fit in memory? Production database systems use an **external hash join** algorithm. BuzzDB does not implement this, but understanding it is key to appreciating the trade-offs.
 
 The external algorithm adds a preliminary partitioning step.
-1.  **Partitioning Phase**: In this first pass, the system reads both relations, R and S, and uses a hash function `h1` to split them into `k` pairs of partition files on disk: `(R0, S0), (R1, S1), ..., (Rk-1, Sk-1)`. This requires reading `M+N` pages and writing `M+N` pages, for a total cost of `2 * (M + N)` I/Os.
-2.  **Joining Phase**: In the second pass, the system processes each pair of partitions `(Ri, Si)` independently. For each pair, it reads `Ri` into memory to build an in-memory hash table (using a second hash function, `h2 != h1`), and then reads `Si` to probe it. This is just an in-memory hash join on the smaller partition files. The cost to read all partitions is `M + N` I/Os.
+1. **Partitioning Phase**: In this first pass, the system reads both relations, R and S, and uses a hash function `h1` to split them into `k` pairs of partition files on disk: `(R0, S0), (R1, S1), ..., (Rk-1, Sk-1)`. This requires reading `M+N` pages and writing `M+N` pages, for a total cost of `2 * (M + N)` I/Os.
+2. **Joining Phase**: In the second pass, the system processes each pair of partitions `(Ri, Si)` independently. For each pair, it reads `Ri` into memory to build an in-memory hash table (using a second hash function, `h2 != h1`), and then reads `Si` to probe it. This is just an in-memory hash join on the smaller partition files. The cost to read all partitions is `M + N` I/Os.
 
 The total I/O cost for a one-pass external hash join is the sum of these two phases: `2 * (M + N) + (M + N) = 3 * (M + N)`. While three times the cost of an in-memory join, this is still linear and vastly superior to other algorithms for large inputs.
 
@@ -682,7 +693,7 @@ If this condition is not met, the algorithm must be applied recursively, partiti
 >
 > **Conclusion**: Yes, a one-pass external hash join is feasible. The system has enough memory to create a sufficient number of partitions such that each individual partition of the `Products` table will be small enough to fit in memory for the joining phase.
 
-### Weaknesses: Data Skew and Non-Equi-Joins
+### Skew and non-equality conditions
 
 Despite its exceptional average-case performance, hash join is not without its weaknesses. Its effectiveness hinges on two key assumptions: that the hash function distributes keys evenly and that the join predicate is an equality comparison.
 
@@ -694,15 +705,11 @@ The second major limitation is that hash join is fundamentally designed for **eq
 
 These limitations highlight that no single join algorithm is perfect for all situations. A mature database system needs a portfolio of algorithms, and its query optimizer must be sophisticated enough to choose the right tool for the job based on table statistics, available memory, and the nature of the query predicate. The hash join is a powerful and often optimal choice, but its effectiveness depends on the characteristics of the data and the query itself.
 
-## Sort-Merge Join: Leveraging Order
+## Sort-merge join
 
-The hash join algorithm attacks the inefficiency of nested loops by partitioning its inputs. By hashing rows from both tables on the join key, it ensures that matching rows are guaranteed to land in the same pair of partitions. This "divide and conquer" strategy dramatically reduces the number of comparisons needed. But partitioning is not the only way to bring order to chaos. An alternative, and in some ways more intuitive, approach is to literally put the data in order.
+Suppose the customers and reviews are both in order of customer number. We are looking at customer 317 and the next review is by 418. No remaining review can belong to 317. We may advance the customer file without inspecting the rest of the reviews.
 
-Imagine you have two large, unsorted phone books, one for City A and one for City B, and your task is to find all the people who are listed in both. The nested-loop approach would be to take the first name in Book A and scan all of Book B for a match, then take the second name in Book A and scan all of Book B again, and so on. This is painfully slow. The hash join approach would be to create a hash table of everyone in Book A, and then look up each person from Book B in that table. This is much faster, but requires a large table in your workspace.
-
-There is a third way. You could give each phone book to an assistant and ask them to sort it alphabetically by name. When they return the two sorted books, your job becomes remarkably simple. You can open both to the first page, put one finger from each hand on the first name in each book, and then scan through them together. If the names match, you've found someone in both cities. If the name in Book A comes alphabetically before the name in Book B, you advance your finger in Book A. If the name in Book B comes first, you advance your finger in Book B. You never have to look back. This single, synchronized scan through the sorted books will find all matches efficiently.
-
-Source excerpts:
+The argument is symmetric when the smaller number occurs in the other file. It ceases to apply when the two numbers are equal. Then we have to combine all the records in one run with all those in the other. If we had to sort either file to get this order, the cost of sorting belongs in the comparison.
 
 #### `SortMergeJoinOperator` in `85-buzzdb.cpp:3274-3330` <a id="ch26-sortmergejoinoperator-3274-3330"></a>
 
@@ -791,15 +798,15 @@ See [`executeJoinQuery` (lines 4105-4124)](#ch26-executejoinquery-4086-4124) and
 
 This is the core intuition behind the **sort-merge join**. It's a two-phase algorithm that first imposes order on its inputs and then leverages that order to perform the join with a simple, linear-time merge.
 
-### Phase 1: The Sort Phase
+### Sorting the inputs
 
-Before we can merge, we must sort. The first phase of a sort-merge join is to sort both input relations, which we'll call R and S, independently on their join attributes. If the relations are small enough to fit entirely in memory, this is a straightforward task that can be handled by a standard in-memory sorting algorithm like Quicksort or Timsort.
+Before we can merge, we must sort. The first phase of a sort-merge join is to sort both input relations, which we'll call R and S, independently on their join attributes. If the relations are small enough to fit entirely in memory, this is a task that can be handled by a standard in-memory sorting algorithm like Quicksort or Timsort.
 
 However, database tables are often far too large to fit in memory. In these cases, the system must use an **external sorting algorithm**, most commonly an external merge sort. This process is itself a multi-pass operation designed to minimize costly disk I/O.
 
-1.  **Creating Sorted Runs:** The algorithm first reads a chunk of the relation from disk that can fit into the available memory buffers. It sorts this chunk in memory and writes the sorted data back to a temporary file on disk. This sorted chunk is called a "run." This process is repeated until the entire relation has been read and written out as a series of sorted runs. For a relation with `P` pages and `B` available buffer pages, this step creates approximately `ceil(P/B)` initial sorted runs.
+1. **Creating Sorted Runs:** The algorithm first reads a chunk of the relation from disk that can fit into the available memory buffers. It sorts this chunk in memory and writes the sorted data back to a temporary file on disk. This sorted chunk is called a "run." This process is repeated until the entire relation has been read and written out as a series of sorted runs. For a relation with `P` pages and `B` available buffer pages, this step creates approximately `ceil(P/B)` initial sorted runs.
 
-2.  **Merging the Runs:** After the initial runs are created, the algorithm begins merging them. In each merge pass, it reads the first page from several runs (up to `B-1` runs at a time) into memory. It then repeatedly finds the tuple with the smallest key among all the runs, writes that tuple to an output buffer, and replaces it with the next tuple from the run it came from. When the output buffer is full, it's written to a new, larger sorted run on disk. This continues until all the initial runs have been merged into a single, fully sorted relation. If there are too many runs to merge in one pass, the process is repeated, merging the larger runs from the previous pass until only one remains.
+2. **Merging the Runs:** After the initial runs are created, the algorithm begins merging them. In each merge pass, it reads the first page from several runs (up to `B-1` runs at a time) into memory. It then repeatedly finds the tuple with the smallest key among all the runs, writes that tuple to an output buffer, and replaces it with the next tuple from the run it came from. When the output buffer is full, it's written to a new, larger sorted run on disk. This continues until all the initial runs have been merged into a single, fully sorted relation. If there are too many runs to merge in one pass, the process is repeated, merging the larger runs from the previous pass until only one remains.
 
 The I/O cost of external sorting is dominated by the number of times each page of the relation must be read from and written to disk. A good approximation for the cost of sorting a relation with `P` pages using `B` buffer pages is:
 
@@ -807,52 +814,56 @@ The I/O cost of external sorting is dominated by the number of times each page o
 
 Each pass involves reading and writing every page, accounting for the `2 * P` term. The logarithmic term, `log_B(P)`, represents the number of merge passes required. This cost is incurred for *both* relations being joined. While this initial sorting phase is expensive, it is an investment that enables the second phase to be exceptionally efficient.
 
-### Phase 2: The Merge Phase
+### Merging equal keys
 
 With both relations, R' and S', now sorted on the join key, the actual join can be performed. This phase is a single, synchronized scan over the two sorted inputs, much like the merge step of a classic merge-sort algorithm. We use two pointers, or cursors, let's call them `ptr_R` and `ptr_S`, which start at the first tuple of R' and S', respectively.
 
 The logic proceeds by comparing the join key values at the current pointers:
 
-1.  **If `ptr_R.key < ptr_S.key`:** The tuple at `ptr_R` has a smaller key value. Since S' is sorted, we know that no subsequent tuple in S' can possibly match the current tuple from R'. Therefore, we can discard the tuple at `ptr_R` and advance `ptr_R` to the next tuple in R'.
+1. **If `ptr_R.key < ptr_S.key`:** The tuple at `ptr_R` has a smaller key value. Since S' is sorted, we know that no subsequent tuple in S' can possibly match the current tuple from R'. Therefore, we can discard the tuple at `ptr_R` and advance `ptr_R` to the next tuple in R'.
 
-2.  **If `ptr_R.key > ptr_S.key`:** The logic is symmetric. The tuple at `ptr_S` has the smaller key. We can safely discard it and advance `ptr_S` to the next tuple in S'.
+2. **If `ptr_R.key > ptr_S.key`:** The logic is symmetric. The tuple at `ptr_S` has the smaller key. We can safely discard it and advance `ptr_S` to the next tuple in S'.
 
-3.  **If `ptr_R.key == ptr_S.key`:** A match is found! We combine the tuples to form a result tuple and add it to the output.
+3. **If `ptr_R.key == ptr_S.key`:** A match is found! We combine the tuples to form a result tuple and add it to the output.
 
 This simple three-way logic forms the basis of the merge. The real world is complicated by duplicate key values. If multiple tuples in R' have the same key value, and multiple tuples in S' also have that same key value, the join must produce the cross-product of these matching groups.
 
 To handle this, when a match is found (e.g., at key value `k`), the algorithm must identify the entire group of consecutive tuples in R' with key `k` and the entire group in S' with key `k`. It then iterates through both groups, pairing each tuple from the R' group with every tuple from the S' group. After the cross-product is generated, both pointers are advanced to the first tuple *after* their respective groups.
 
-Let's trace a small example. Suppose we are joining `Orders(OrderID, CustID)` with `Customers(CustID, Name)` on `CustID`. After the sort phase, our relations look like this:
+Suppose we are joining `Orders(OrderID, CustID)` with `Customers(CustID, Name)` on `CustID`. After the sort phase, our relations look like this:
 
+| Customer number | Orders | Customer |
+| ---: | :--- | :--- |
+| 10 | 1001, 1002 | Alice |
+| 12 | 1003 | Bob |
+| 13 | 1004 | None |
+| 15 | 1005, 1006 | Charlie |
+| 16 | None | David |
+
+```lab join 5
+Join on customer number
+Customer | 10 | 12 | 13 | 15 | [16]
+Orders | 2 | 1 | 1 | 2 | 0
+Customers | 1 | 1 | 0 | 1 | 1
+Pairs | +2 | +1 | 0 | +2 | 0
 ```
-   Orders' (sorted on CustID)      Customers' (sorted on CustID)
-   +---------+--------+            +--------+-----------+
-   | OrderID | CustID |            | CustID | Name      |
-   +---------+--------+            +--------+-----------+
-ptr_O -> | 1001    | 10     |      ptr_C -> | 10     | Alice     |
-         | 1002    | 10     |               | 12     | Bob       |
-         | 1003    | 12     |               | 15     | Charlie   |
-         | 1004    | 13     |               | 16     | David     |
-         | 1005    | 15     |               +--------+-----------+
-         | 1006    | 15     |
-         +---------+--------+
-```
 
-1.  **Initial State:** `ptr_O` points to `(..., 10)`. `ptr_C` points to `(10, ...)`.
-2.  **Match:** `ptr_O.CustID == ptr_C.CustID` (10 == 10). We have a match. The algorithm identifies the group of all orders for `CustID` 10 (orders 1001, 1002) and the group of all customers with `CustID` 10 (just Alice). It produces the cross-product: `(1001, 10, Alice)` and `(1002, 10, Alice)`. Both pointers are then advanced past the '10' group. `ptr_O` now points to `(..., 12)` and `ptr_C` points to `(12, ...)`.
-3.  **Match:** `ptr_O.CustID == ptr_C.CustID` (12 == 12). Another match. The group in `Orders'` is just order 1003; the group in `Customers'` is just Bob. The result `(1003, 12, Bob)` is produced. Pointers advance. `ptr_O` is at `(..., 13)` and `ptr_C` is at `(15, ...)`.
-4.  **Advance `ptr_O`:** `ptr_O.CustID < ptr_C.CustID` (13 < 15). The order for customer 13 has no matching customer in the rest of the `Customers'` table. We advance `ptr_O` to `(..., 15)`.
-5.  **Match:** `ptr_O.CustID == ptr_C.CustID` (15 == 15). A match is found. The group for `CustID` 15 in `Orders'` is orders 1005 and 1006. The group in `Customers'` is just Charlie. The cross-product `(1005, 15, Charlie)` and `(1006, 15, Charlie)` is produced. Pointers advance. `ptr_O` is past the end, and `ptr_C` is at `(16, ...)`.
-6.  **Termination:** The loop terminates because `ptr_O` has reached the end of `Orders'`.
+For each key the contribution is the product of the two run lengths. If a second record with key 10 is allowed in the right input, that key contributes four pairs. Such a test requires a nonunique join column on the right. A declared customer primary key would rule it out.
 
-The beauty of this phase is its efficiency. Because the pointers only ever move forward, each tuple in R' and S' is examined at most once. The I/O cost of the merge phase is simply the cost of one full scan of each sorted relation: `P_R + P_S`.
+1. **Initial State:** `ptr_O` points to `(..., 10)`. `ptr_C` points to `(10, ...)`.
+2. **Match:** `ptr_O.CustID == ptr_C.CustID` (10 == 10). We have a match. The algorithm identifies the group of all orders for `CustID` 10 (orders 1001, 1002) and the group of all customers with `CustID` 10 (just Alice). It produces the cross-product: `(1001, 10, Alice)` and `(1002, 10, Alice)`. Both pointers are then advanced past the '10' group. `ptr_O` now points to `(..., 12)` and `ptr_C` points to `(12, ...)`.
+3. **Match:** `ptr_O.CustID == ptr_C.CustID` (12 == 12). Another match. The group in `Orders'` is just order 1003; the group in `Customers'` is just Bob. The result `(1003, 12, Bob)` is produced. Pointers advance. `ptr_O` is at `(..., 13)` and `ptr_C` is at `(15, ...)`.
+4. **Advance `ptr_O`:** `ptr_O.CustID < ptr_C.CustID` (13 < 15). The order for customer 13 has no matching customer in the rest of the `Customers'` table. We advance `ptr_O` to `(..., 15)`.
+5. **Match:** `ptr_O.CustID == ptr_C.CustID` (15 == 15). A match is found. The group for `CustID` 15 in `Orders'` is orders 1005 and 1006. The group in `Customers'` is just Charlie. The cross-product `(1005, 15, Charlie)` and `(1006, 15, Charlie)` is produced. Pointers advance. `ptr_O` is past the end, and `ptr_C` is at `(16, ...)`.
+6. **Termination:** The loop terminates because `ptr_O` has reached the end of `Orders'`.
 
-### BuzzDB's Implementation
+Here each customer number occurs once in the customer file. The two scans move forward and cost at most `P_R + P_S` input page reads, apart from sorting and writing the result. With duplicates on both sides we must also account for retaining or rereading a run of equal keys. The number of result pairs can be much greater than the sum of the input sizes.
+
+### The merge procedure in BuzzDB
 
 BuzzDB provides a concrete implementation of the sort-merge join algorithm in its `SortMergeJoinOperator`. However, it implements an **in-memory** version of the algorithm, which simplifies the logic by assuming both input relations can fit entirely in memory. This is a common approach for systems where main memory is plentiful or for processing intermediate results that are expected to be small.
 
-Let's examine the `SortMergeJoinOperator::open()` method, which contains the entire logic for the join. This method is a **blocking** operation: it consumes all of its input and computes the full join result before its `next()` method can return even a single row.
+Consider the `SortMergeJoinOperator::open()` method, which contains the entire logic for the join. This method is a **blocking** operation: it consumes all of its input and computes the full join result before its `next()` method can return even a single row.
 
 The process begins by materializing both inputs. The `while` loops from lines 3257 to 3270 pull every row from the left and right child operators and store them in two `std::vector` containers, `left_rows` and [`right_rows` (lines 3255-3265)](#ch26-sortmergejoinoperator-3251-3348).
 
@@ -883,17 +894,24 @@ Once the boundaries of both matching groups are found (`[left_index, left_group_
 
 Finally, the main pointers are updated to skip past the groups that were just processed: `left_index = left_group_end;` and `right_index = right_group_end;`. The entire result is stored in the `joined_rows` vector. The `next()` method then acts as a simple iterator over this pre-computed result set.
 
-### Cost Analysis and Properties
+### Cost and output order
 
-The total cost of a disk-based sort-merge join is the sum of its two phases: sorting both relations and then merging them.
+Suppose we write each sorted input to disk and then scan the two files. We charge each sort for its initial runs and for every merge pass. A pass over P pages reads P pages and writes P pages. The join reads each sorted file once. We omit the writes of the result and assume that equal keys can be handled without further disk transfers.
 
-*Total Cost* ≈ *Cost<sub>Sort</sub>(R)* + *Cost<sub>Sort</sub>(S)* + *Cost<sub>Scan</sub>(R)* + *Cost<sub>Scan</sub>(S)*
+With 102 buffers the first pass makes ten runs for R and 491 for S. We can merge 101 runs at a time. Thus R requires one merge pass, whereas S requires two: the first reduces 491 runs to five and the second reduces five to one.
 
-Using our earlier formula for external sort, this becomes:
+```lab merge 3
+Merge join with materialized inputs
+Input | R | S
+Pages | 1000 | 50000
+Sort passes | 2 | 3
+Total transfers | [355000]
+Sort R: 4000 I/Os
+Sort S: 300000 I/Os
+Final scan: 51000 reads
+```
 
-*Total Cost* ≈ (2 * *P<sub>R</sub>* * log<sub>B</sub>(*P<sub>R</sub>*)) + (2 * *P<sub>S</sub>* * log<sub>B</sub>(*P<sub>S</sub>*)) + *P<sub>R</sub>* + *P<sub>S</sub>*
-
-where *P<sub>R</sub>* and *P<sub>S</sub>* are the number of pages in relations R and S. A common rule of thumb for a well-optimized external sort-merge join is that it costs roughly 3 * (*P<sub>R</sub>* + *P<sub>S</sub>*) page I/Os, as optimizations can sometimes combine the final merge pass of the sort with the join's merge phase. For BuzzDB's in-memory version, the I/O cost is simply *P<sub>R</sub>* + *P<sub>S</sub>* to read the tables, and the dominant cost is the `O(N log N)` CPU time for sorting.
+If both files are already in the required order, the 304,000 transfers for sorting disappear. Combining the last merge with the join can also save transfers, provided there are enough buffers for both inputs. The `SortMergeJoinOperator` in `85-buzzdb.cpp` sorts in memory. It does not make these disk runs.
 
 Sort-merge join has several important properties that distinguish it from hash join, making it a valuable alternative for a query optimizer.
 
@@ -905,7 +923,7 @@ Sort-merge join has several important properties that distinguish it from hash j
 | **Skew Sensitivity** | High (one bucket can overflow memory)   | Low (duplicates handled gracefully in merge)  |
 | **Join Types**       | Equi-joins only (`=`)                   | Equi-joins and non-equi-joins (`<`, `>`, etc.) |
 
-The most significant advantage is that the **output of a sort-merge join is sorted on the join key**. This is an extremely powerful property. If a query includes an `ORDER BY` clause on the same attribute used for the join, the optimizer can choose a sort-merge join and get the sorting for free, avoiding a separate, expensive sort operation on the final result.
+The most significant advantage is that the **output of a sort-merge join is sorted on the join key**. This is a property. If a query includes an `ORDER BY` clause on the same attribute used for the join, the optimizer can choose a sort-merge join and get the sorting for free, avoiding a separate, expensive sort operation on the final result.
 
 What happens when one key is wildly popular? A hash join gets a crowded bucket. A sort-merge join gets two long runs of equal keys. If one run has 1,000 rows and the other has 2,000, how far do the two cursors move? Just 3,000 rows. How many pairs must we produce? **Two million.** In v085, `open()` puts every one of them into `joined_rows` before the first call to `next()`. Sorting has made the matches easy to find, but it hasn't made them cheap to keep.
 
@@ -931,15 +949,11 @@ The choice between hash join and sort-merge join is a classic query optimization
 >
 > Assuming no pre-existing indexes are available, why might the optimizer strongly prefer to use a Sort-Merge Join algorithm over a Hash Join to execute this query?
 
-## Algorithm Choice and Execution Context
+## Choice and execution of a join
 
-Throughout this chapter, we have explored three distinct strategies for joining two tables: the simple but often slow nested-loop join, the clever and fast hash join, and the order-based sort-merge join. Each algorithm represents a different trade-off between processing time, memory usage, and applicability to different kinds of data and query predicates. A database system must not only have these algorithms in its toolbox but must also possess a mechanism for choosing the right tool for the job and integrating it into a larger query execution plan.
+Suppose we want the reviews of a single customer and have an index on the authors of reviews. Building a hash table of all the customers would be a curious way to begin. If we want every customer's reviews and the files are already in order, a merge deserves consideration.
 
-Imagine you are a librarian tasked with finding all the books written by authors from a specific country. You have two large card catalogs: one for books, sorted by title, and one for authors, sorted by name. How would you fulfill this request? You could take the first book card, look up its author, find that author in the author catalog to check their country, and then repeat for every single book. This is a nested-loop join. Alternatively, you could first re-sort the entire book catalog by author name. Now, you can walk through both the book and author catalogs in lockstep, efficiently matching books to authors. This is a sort-merge join. Or, you could read through the entire author catalog, creating a quick-lookup index on your desk (a hash table) mapping author names to countries. Then, you would only need to walk through the book catalog once, using your index to instantly find the country for each book's author. This is a hash join.
-
-Your choice of strategy depends on the resources available (how big is your desk?), the initial state of the data (are the catalogs already sorted?), and the specifics of the request. A database system faces the exact same dilemma. The user's SQL query is the high-level request, like "find books by French authors." The database's query execution engine is the librarian who must choose the most efficient physical strategy—the sequence of concrete steps—to find the answer. This section bridges the gap between the theory of individual join algorithms and their practical application within a database system, focusing on how they are selected and how their intrinsic properties affect the flow of data during query execution.
-
-Source excerpts:
+The join condition is the same in the two requests. The number of records wanted, the available access paths and the order of the files differ. There is a further question for the programmer of an iterator: how much of the answer does this particular implementation construct before it returns the first pair?
 
 #### `executeJoinQuery` in `85-buzzdb.cpp:4154-4168` <a id="ch26-executejoinquery-4154-4168"></a>
 
@@ -1038,13 +1052,13 @@ The sort-merge join reads both inputs in `open()`. Later, `next()` walks the row
 3348	    }
 ```
 
-### Comparing the Algorithms
+### Comparison of the algorithms
 
 Before we can intelligently choose an algorithm, we must have a clear picture of its strengths and weaknesses. The nested-loop, hash, and sort-merge join algorithms each shine in different scenarios. Their performance and resource consumption are not fixed but depend heavily on factors like the size of the input tables, the amount of available memory, the distribution of join key values, and whether the input data is already sorted.
 
-The nested loop is our workhorse. It asks about every pair, which makes it wonderfully flexible and potentially very expensive. A hash join pays to build a table so that a probe can go straight to the likely matches. A sort-merge join pays to bring matching keys together. Once the inputs are sorted, its merge takes time proportional to the input *plus the output*. If we can use an existing ordering we may save the sort, although v085 sorts both inputs itself.
+The nested loop is our workhorse. It asks about every pair, which makes it flexible and potentially expensive. A hash join pays to build a table so that a probe can go straight to the likely matches. A sort-merge join pays to bring matching keys together. Once the inputs are sorted, its merge takes time proportional to the input *plus the output*. If we can use an existing ordering we may save the sort, although v085 sorts both inputs itself.
 
-Let's put the three v085 operators side by side, with R on the left and S on the right. Suppose both fit in memory.
+Put the three v085 operators side by side, with R on the left and S on the right. Suppose both fit in memory.
 
 | Feature | Nested Loop | Hash Join | Sort-Merge Join |
 | :--- | :--- | :--- | :--- |
@@ -1056,13 +1070,13 @@ Let's put the three v085 operators side by side, with R on the left and S on the
 
 Where did the repeated disk reads go? The nested loop still visits S once per row of R, but those visits are to a vector in memory. The page-read formula from earlier was for a different situation, where the inner input has to be read again for each outer block. Likewise, a general nested loop can test all sorts of predicates, but the three operators we're comparing here test equality.
 
-### Logical vs. Physical Operators in BuzzDB
+### Logical and physical joins in BuzzDB
 
 When a user writes an SQL query, they are operating at a logical level. The `JOIN` keyword specifies a desired result—a new relation formed by combining rows from two tables based on a condition—but it does not specify *how* to compute that result. The `JOIN` in the query is a **logical operator**. It's a declaration of *what* to do. The database's job is to translate this logical plan into a **physical plan**, which is a tree of **physical operators**, each corresponding to a specific algorithm for carrying out a logical operation.
 
 For the single logical `JOIN` operator, the database might choose a `NestedLoopJoinOperator`, a `HashJoinOperator`, or a `SortMergeJoinOperator` as the physical implementation. This distinction is the foundation of query optimization. By separating the logical request from the physical execution strategy, the database gains the freedom to choose the most efficient algorithm based on statistics about the data, available system resources, and the structure of the query.
 
-BuzzDB makes this concept tangible. The `executeJoinQuery` function is the heart of the query execution engine. It takes the parsed components of a query and constructs a tree of physical operator objects to execute it. Crucially, it accepts a parameter, `join_kind`, which dictates which physical join algorithm to use.
+BuzzDB makes this concept tangible. The `executeJoinQuery` function is the heart of the query execution engine. It takes the parsed components of a query and constructs a tree of physical operator objects to execute it. It accepts a parameter, `join_kind`, which dictates which physical join algorithm to use.
 
 ```cpp
 QueryResult executeJoinQuery(const QueryComponents& components,
@@ -1099,9 +1113,9 @@ To see the impact of this choice, we can look at the `runImdbPhysicalJoin` test 
 
 A master function (not shown) calls `runImdbPhysicalJoin` multiple times, once for each `PhysicalJoinKind`. The output clearly shows that changing the physical operator, while keeping the logical query `imdb_physical_join_query` identical, has a significant impact on performance. This is the "why" of query optimization: the choice of physical algorithm matters, and separating the logical request from the physical plan is what empowers the system to make that choice.
 
-### Blocking Operators and Pipeline Breakers
+### When does the first pair become available?
 
-Query plans are often visualized as trees, with data flowing upwards from the leaf nodes (scans) to the root. In an ideal scenario, this flow is a smooth, continuous pipeline. A `ScanOperator` reads a tuple from disk, passes it to its parent operator, which processes it and passes it up to its parent, and so on, until a result tuple emerges from the root of the plan. This model, called pipelined execution, is highly efficient because it minimizes the amount of intermediate data that needs to be stored. An operator that can process tuples this way—producing its first output tuple soon after receiving its first input tuple—is called a **non-blocking** or **pipelining** operator. A simple filter (`WHERE` clause) is a classic example; it can evaluate its predicate on each tuple as it arrives and immediately pass matching tuples up the tree.
+Query plans are often visualized as trees, with data flowing upwards from the leaf nodes (scans) to the root. In an ideal scenario, this flow is a smooth, continuous pipeline. A `ScanOperator` reads a tuple from disk, passes it to its parent operator, which processes it and passes it up to its parent, and so on, until a result tuple emerges from the root of the plan. This model, called pipelined execution, is highly efficient because it minimizes the amount of intermediate data that needs to be stored. An operator that can process tuples this way—producing its first output tuple soon after receiving its first input tuple—is called a **non-blocking** or **pipelining** operator. A simple filter (`WHERE` clause) is an example; it can evaluate its predicate on each tuple as it arrives and immediately pass matching tuples up the tree.
 
 However, some algorithms simply cannot operate this way. Their internal logic requires them to consume their entire input stream before they can produce even a single row of output. These are known as **blocking operators**, and they act as "pipeline breakers" in a query plan. They force the materialization of intermediate results, which can increase memory pressure and latency.
 
@@ -1151,9 +1165,9 @@ For a report that needs every row, we might be quite content to wait. We'd be le
 
 #### Check Your Understanding
 
-1.  **Algorithm Trade-offs:** The comparison table shows that the nested-loop join has a much higher worst-case I/O cost than the hash join. Under what circumstances might a query optimizer still choose a nested-loop join? (Consider both the properties of the input data and the types of join predicates.)
-2.  **Logical vs. Physical Plans:** Suppose you implemented a new `GraceHashJoinOperator` that could spill to disk if the hash table exceeds available memory. To integrate it into BuzzDB, you would need to add a new `PhysicalJoinKind`. What other changes would be necessary in the `executeJoinQuery` function to allow the system to choose your new operator?
-3.  **Blocking Operators:** Is a projection operator (which implements the `SELECT column_list` part of a query) a blocking or a non-blocking operator? Justify your answer by describing how its `open()` and `next()` methods would likely behave.
+1. **Algorithm Trade-offs:** The comparison table shows that the nested-loop join has a much higher worst-case I/O cost than the hash join. Under what circumstances might a query optimizer still choose a nested-loop join? (Consider both the properties of the input data and the types of join predicates.)
+2. **Logical vs. Physical Plans:** Suppose you implemented a new `GraceHashJoinOperator` that could spill to disk if the hash table exceeds available memory. To integrate it into BuzzDB, you would need to add a new `PhysicalJoinKind`. What other changes would be necessary in the `executeJoinQuery` function to allow the system to choose your new operator?
+3. **Blocking Operators:** Is a projection operator (which implements the `SELECT column_list` part of a query) a blocking or a non-blocking operator? Justify your answer by describing how its `open()` and `next()` methods would likely behave.
 
 ## Key Terms
 
@@ -1196,6 +1210,13 @@ A hash table needs 8 bytes per distinct key and 4 bytes of overhead per row in a
 1. Calculate each possible build size. Can choosing the smaller row count force a spill?
 2. If only the 22-byte rows can be projected down to 12 bytes before the join, repeat the calculation. Which fields must projection preserve?
 
+### Cumulative Problem: The total on a joined file
+
+A sale has a product number and an amount. A second table associates products with departments. Two departments both claim product 7, whose sales are 6 and 9 dollars. No other product was sold.
+
+1. Give the rows of the equality join, the totals by department and the total over the original file. Explain the discrepancy without appealing to a defect in an aggregate.
+2. Suppose we form the sum by product first and then join. Which totals change? State a condition on the department table under which adding departmental totals gives the sales total for every possible file.
+
 ## Recommended Papers
 
 ### Handling a run of equal keys
@@ -1204,7 +1225,7 @@ A hash table needs 8 bytes per distinct key and 4 bytes of overhead per row in a
 
 Priti Mishra and Margaret H. Eich. *ACM Computing Surveys*, 1992.
 
-Trace the repeated movie ID through two of the survey's algorithms. What state does each keep so it can return the next pair without losing a match?
+A repeated movie identifier makes a useful test of a join. A hash bucket must retain all the matching rows, and a merge must account for both runs of equal keys.
 
 ### When the build side grows
 
@@ -1212,4 +1233,4 @@ Trace the repeated movie ID through two of the survey's algorithms. What state d
 
 Goetz Graefe, Ross Bunker, and Shaun Cooper. *VLDB*, 1998.
 
-Find a case in which a hash join has to partition its input. What happens if nearly all the build rows share one key?
+Partitioning adds reads and writes but can reduce the memory needed for a build table. A single frequent key may leave a partition too large even when the mean partition size is small.

@@ -1,8 +1,14 @@
 # Chapter 31: Adaptive Query Processing and UDF-Aware Optimization
 
-BuzzDB can discard rows during execution using information from a later join. It can also expose a lookup hidden inside a function early enough for the optimizer to plan the join itself.
+We have generally supposed that a query is first optimized and then executed. There is an objection to this division of labor. In the course of executing the query we may learn something that would have been quite useful in optimizing it.
 
-## Beyond Static Optimization
+We shall put this information to use by letting one join supply a filter for another part of the query. In a second example the information was available all along. A call to a function defined by the user conceals a table lookup. We shall see under what conditions the optimizer may replace the calls by a join.
+
+> #### What changed in BuzzDB?
+>
+> In v104 a join can supply a [filter](#ch31-lookaheadinfopassingmanager-mayp-4708-4733) while the query is running. In v105 the [rewriter](#ch31-queryrewriter-4577-4616) can expose a lookup inside a function before the search for a plan begins. In one case we learn something about the data. In the other we learn what the program does.
+
+## Information missing from a plan
 
 A join can tell us something useful well before it produces its first row. Suppose we're compiling the credits for films made by a small studio. Once we've read the studio's list of movie IDs, we know enough to rule out most of the cast list.
 
@@ -98,7 +104,7 @@ The driver times the opaque predicate, inlines the lookup and optimizes the rewr
 
 The optimizer worked from statistics collected before we ran the query. The filter gets to use keys from the inputs we're joining today. That difference matters when the distribution of the data has changed.
 
-### When Good Plans Go Bad
+### Errors in the estimates
 
 For a report on high-value shipments to California, we could start with California customers and look up their orders, or start with expensive orders and check the delivery state. If only a few customers live in California, the first plan looks attractive.
 
@@ -108,7 +114,7 @@ In the experiment above, the fixed order in the query stands in for a poor choic
 
 The problem is even worse when the query contains user-defined functions (UDFs). A predicate like `WHERE is_frequent_flyer(customer_id)` is a black box to the optimizer. It has no idea what code runs inside the function or how many rows will pass the filter. Does it return true for 1% of customers or 90%? The optimizer is forced to guess, often using a fixed, arbitrary selectivity estimate. If the guess is wrong, the resulting plan will be flawed. The UDF hides crucial information, preventing the optimizer from making an informed, cost-based decision.
 
-### Two Paths to Robustness
+### Two sources of additional information
 
 When faced with the reality of imperfect information, database systems have developed two main strategies to make query execution more robust. The first accepts that the initial plan might be flawed and seeks to correct its course during execution. The second strategy tries to improve the information available to the optimizer *before* planning begins, so it can make a better choice from the start. This chapter will explore both of these approaches as they are implemented in BuzzDB.
 
@@ -116,7 +122,7 @@ The first path is **Adaptive Query Processing (AQP)**. The core idea is to treat
 
 BuzzDB implements a form of this with a technique called Lookahead Information Passing (LIP). In the `runImdbLookaheadInfoPassing` experiment, we see a suboptimal "written-order" plan being executed. Without any adaptation, it performs poorly. However, when LIP is enabled, BuzzDB first calls `db.buildLookaheadFilters`. This step runs a "lookahead" probe on the inner tables of the joins to build compact data structures, like Bloom filters, that summarize the join key values that will be needed. These filters are then passed to the operators scanning the outer tables ([lines 8923-8932](#ch31-runimdblookaheadinfopassing-8915-8953)).
 
-During execution, the table scan can use these filters to discard rows that have no possibility of finding a join partner, dramatically reducing the amount of data that flows through the query pipeline. The `written_lip_manager.rejectedTuples()` counter tracks how many rows were pruned. This runtime intervention doesn't change the join order, but it mitigates the damage caused by a bad one, making the execution robust to the optimizer's initial mistake.
+During execution, the table scan can use these filters to discard rows that have no possibility of finding a join partner, reducing the amount of data that flows through the query pipeline. The `written_lip_manager.rejectedTuples()` counter tracks how many rows were pruned. This runtime intervention doesn't change the join order, but it mitigates the damage caused by a bad one, making the execution robust to the optimizer's initial mistake.
 
 The second path is **UDF-Aware Optimization**. Rather than fixing a bad plan at runtime, this approach aims to prevent the optimizer from making a bad choice in the first place. It does this by making opaque parts of the query transparent. User-defined functions are a prime target.
 
@@ -126,23 +132,19 @@ The solution is to rewrite the query before optimization. BuzzDB's [`db.inlineSc
 
 This transformation exposes the hidden table access as a standard `JOIN` clause. Now, the Cascades optimizer can see the complete query structure. It can apply its full arsenal of techniques: costing the new join, reordering it relative to other tables, and using indexes to perform the lookup efficiently. As the experiment's takeaway notes, this allows the optimizer to use an index on `movie_info.info_type_id` instead of scanning the table and calling the function for every row. The result is a new, globally optimal plan that is often orders of magnitude faster than the one generated from the opaque query.
 
-These two strategies—adapting at runtime versus improving information at compile time—represent a fundamental shift beyond purely static optimization. The following sections will delve deeper into the mechanisms and trade-offs of each approach.
+These two strategies—adapting at runtime versus improving information at compile time—represent a shift beyond purely static optimization. The following sections will delve deeper into the mechanisms and trade-offs of each approach.
 
 ---
 #### Check Your Understanding
 
-1.  **Scenario Analysis:** Consider a query that joins three tables: `Sales`, `Products`, and `Stores`. The query has a filter on `Stores.region = 'Northeast'`. Suppose the number of stores in the Northeast region fluctuates unpredictably day-to-day. Which strategy, AQP or UDF-aware optimization, would be more suitable for ensuring robust query performance, and why?
-2.  **Design Trade-offs:** UDF inlining can dramatically improve performance by exposing hidden logic to the optimizer. What might be a potential downside of automatically inlining every UDF in a complex query? Consider the effect on the optimizer's search space and overall planning time.
+1. **Scenario Analysis:** Consider a query that joins three tables: `Sales`, `Products`, and `Stores`. The query has a filter on `Stores.region = 'Northeast'`. Suppose the number of stores in the Northeast region fluctuates unpredictably day-to-day. Which strategy, AQP or UDF-aware optimization, would be more suitable for ensuring robust query performance, and why?
+2. **Design Trade-offs:** UDF inlining can improve performance by exposing hidden logic to the optimizer. What might be a potential downside of automatically inlining every UDF in a complex query? Consider the effect on the optimizer's search space and overall planning time.
 
-## Adaptive Query Processing: Correcting Mistakes at Runtime
+## Filtering with information obtained during execution
 
-Imagine you've submitted a complex analytical query to a database system. Behind the scenes, the query optimizer, a sophisticated piece of software we've discussed in previous chapters, springs into action. It analyzes your SQL, consults its catalog of statistics about the data, and explores thousands, perhaps millions, of possible execution plans. It estimates the cost of each—a combination of I/O, CPU, and memory usage—and finally selects the one it believes is the cheapest. This chosen plan is then compiled and executed. For decades, this "optimize-then-execute" model has been the bedrock of database performance.
+The studio has made 40 films. The estimate that it made 40 films may be exact and still be of no use in deciding whether to discard a cast entry for film 317. For that purpose we want the numbers of the films.
 
-But what if the optimizer is wrong? The statistics it relies on can be stale, the data distribution might be skewed in ways the statistics don't capture, or the query's predicates might be too complex for the cost model to understand. When the optimizer makes a poor choice, the consequences can be severe. A query that should take seconds might run for hours, consuming vast system resources. The chosen plan might decide to join a billion-row table with a million-row table, creating a ten-trillion-row intermediate result set (in the worst case), only to discover later that a third table in the join would have filtered the billion-row table down to just a few thousand rows. The system is locked into this suboptimal plan, forced to carry out its expensive, ill-advised instructions to the bitter end.
-
-This is the fundamental brittleness of static, ahead-of-time optimization. It makes a single, binding decision based on potentially flawed estimates. What if the system could learn from its mistakes *as the query runs*? What if it could observe the actual flow of data through the pipeline and adjust its strategy on the fly? This is the central promise of **Adaptive Query Processing (AQP)**. Instead of treating the execution plan as a rigid, unchangeable blueprint, AQP techniques view it as a starting point that can be refined and corrected at runtime based on real, observed properties of the data.
-
-Source excerpts:
+Once the executor has read the studio's records, it can supply a test to the scan of the cast. For the inner join in question a negative answer must be conclusive. We can afford an occasional erroneous affirmative answer, since the join itself will check it. This asymmetry allows a considerable saving in the space occupied by the test.
 
 #### `BloomFilter` in `104-buzzdb.cpp:4595-4624` <a id="ch31-bloomfilter-4595-4624"></a>
 
@@ -277,9 +279,9 @@ Compare [`runImdbLookaheadInfoPassing` (lines 8935-8953)](#ch31-runimdblookahead
 
 In this section, we will explore one of the most powerful and widely implemented AQP techniques: **Lookahead Information Passing (LIP)**. We will see how BuzzDB uses this technique to dynamically build and apply filters during query execution. This allows the system to "pass" information about selective joins from one part of the plan to another, effectively reordering operations to prune useless data as early as possible. By doing so, LIP can salvage poorly optimized plans, making query performance more robust and predictable, even when the optimizer's initial estimates are far from perfect.
 
-### The Strategy: Filter Before You Join with LIP
+### Lookahead information passing (LIP)
 
-To understand the problem LIP solves, let's consider a three-table example small enough to sketch on the board. Imagine an analyst wants to find the number of movie roles for actors born in 1964 who appeared in movies released in the year 2000. The schema involves a large fact table, `roles`, and two smaller dimension tables, `actors` and `movies`.
+To understand the problem LIP solves, let's consider a three-table example small enough to sketch on the board. Consider an analyst wants to find the number of movie roles for actors born in 1964 who appeared in movies released in the year 2000. The schema involves a large fact table, `roles`, and two smaller dimension tables, `actors` and `movies`.
 
 The query might look something like this:
 
@@ -296,32 +298,32 @@ The `roles` table is massive, containing hundreds of millions of entries. The `a
 
 A savvy query optimizer would recognize this structure. It would generate a "small-to-large" join plan:
 
-1.  **Scan `actors`** and apply the filter `birth_year = 1964`. This produces a very small set of actor IDs.
-2.  **Scan `movies`** and apply the filter `year = 2000`. This also produces a relatively small set of movie IDs.
-3.  **Join these two small, filtered results** with the enormous `roles` table. Because the inputs from `actors` and `movies` are so small, the joins will be fast. For example, it might build a hash table on the filtered actor IDs and probe the `roles` table, or better yet, use an index on `roles.actor_id` to directly look up the matching roles.
+1. **Scan `actors`** and apply the filter `birth_year = 1964`. This produces a small set of actor IDs.
+2. **Scan `movies`** and apply the filter `year = 2000`. This also produces a relatively small set of movie IDs.
+3. **Join these two small, filtered results** with the enormous `roles` table. Because the inputs from `actors` and `movies` are so small, the joins will be fast. For example, it might build a hash table on the filtered actor IDs and probe the `roles` table, or better yet, use an index on `roles.actor_id` to directly look up the matching roles.
 
-This plan is efficient because it applies the most powerful filters first, dramatically reducing the amount of data that needs to be processed by the expensive joins.
+This plan is efficient because it applies the most powerful filters first, reducing the amount of data that needs to be processed by the expensive joins.
 
 Now, consider what happens if the optimizer makes a mistake. Perhaps its statistics are out of date, and it believes the `WHERE` clauses are not very selective. It might generate a "large-to-small" plan, following the order written in the query:
 
-1.  **Scan the entire `roles` table** (hundreds of millions of rows).
-2.  **Join it with the `actors` table**. This involves building a hash table on all actor IDs and probing it with every single row from `roles`. The intermediate result is still huge.
-3.  **Join that massive intermediate result with the `movies` table**.
-4.  **Finally, apply the `WHERE` clause filters** to the result of all the joins.
+1. **Scan the entire `roles` table** (hundreds of millions of rows).
+2. **Join it with the `actors` table**. This involves building a hash table on all actor IDs and probing it with every single row from `roles`. The intermediate result is still huge.
+3. **Join that massive intermediate result with the `movies` table**.
+4. **Finally, apply the `WHERE` clause filters** to the result of all the joins.
 
-This plan is disastrously inefficient. It performs two massive joins before getting to the filters that would have eliminated over 99% of the data. The system wastes an enormous amount of CPU and memory processing `roles` tuples that could never possibly be part of the final result, because their `actor_id` or `movie_id` doesn't correspond to an actor from 1964 or a movie from 2000.
+This plan is disastrously inefficient. It performs two large joins before getting to the filters that would have eliminated over 99% of the data. The system wastes a large amount of CPU and memory processing `roles` tuples that could never possibly be part of the final result, because their `actor_id` or `movie_id` doesn't correspond to an actor from 1964 or a movie from 2000.
 
-Lookahead Information Passing is designed to rescue the system from exactly this kind of bad plan. The core idea is simple but profound: before executing the main part of the plan, perform a quick "lookahead" phase. In this phase, the system scans the small, filtered dimension tables (`actors` and `movies`) and collects all the `id` values that satisfy the `WHERE` clauses. It then summarizes these sets of valid IDs into a compact, probabilistic data structure.
+With **lookahead information passing**, first apply the conditions on `actors` and `movies` to their respective tables. Form a compact representation of each set of qualifying identifiers. We want to consult these sets before making either join.
 
-Then, as the main execution begins and the system starts its full scan of the huge `roles` table, it first checks each `roles` tuple against these compact summaries.
+During the scan of `roles` we test the two identifiers in each row against the corresponding sets.
 - For a given `roles` tuple, is its `actor_id` in the set of IDs for actors born in 1964?
 - Is its `movie_id` in the set of IDs for movies released in 2000?
 
 If the answer to *either* question is "no," the system can immediately discard that `roles` tuple. It doesn't need to be sent to the hash join operator or processed any further, because we know it can never join successfully. This pre-filtering step acts as a runtime guard, inserted just after the table scan, that prunes away the vast majority of useless rows. The disastrously large-to-small plan is transformed, at runtime, into something that behaves much more like the efficient small-to-large plan. The information about the selective filters has been "passed" from the dimension tables to the scan of the fact table, ahead of the actual join.
 
-### The Mechanism: Probabilistic Filtering with Bloom Filters
+### Bloom filters and false positives
 
-To implement this lookahead strategy, the system needs a way to represent the set of valid join keys (e.g., the IDs of all actors born in 1964) in a format that is both space-efficient and allows for very fast membership testing. We could use a hash set, but for millions of keys, a hash set can consume a significant amount of memory. A more compact solution is a **Bloom filter**, a probabilistic data structure that is perfectly suited for this task.
+To implement this lookahead strategy, the system needs a way to represent the set of valid join keys (e.g., the IDs of all actors born in 1964) in a format that is both space-efficient and allows for fast membership testing. We could use a hash set, but for millions of keys, a hash set can consume a significant amount of memory. A more compact solution is a **Bloom filter**, a probabilistic data structure that is perfectly suited for this task.
 
 A Bloom filter represents a set of elements using a bit array of size `m` and `k` different hash functions. Initially, all `m` bits in the array are set to 0.
 
@@ -331,45 +333,60 @@ A Bloom filter represents a set of elements using a bit array of size `m` and `k
 
 This "may be" is the probabilistic part. It's possible that the bits for a new element were all set to 1 by collisions from other elements that were added to the filter. This is called a **false positive**. The Bloom filter might report that an element is in the set when it actually isn't. However, a Bloom filter can **never have a false negative**; it will never report that an element is not in the set when it actually is.
 
-This property is crucial for Lookahead Information Passing. A false positive is harmless for query correctness. If the Bloom filter for `actor_id`s incorrectly says a certain `roles` tuple *might* match, that tuple is simply passed on to the real hash join operator. The hash join, being an exact operator, will then discover that there is no match and discard the tuple. We've wasted a little bit of CPU, but the final query result remains correct. A false negative, on the other hand, would be catastrophic. If the filter incorrectly said a `roles` tuple could *not* match when it actually could, we would discard it prematurely, leading to an incorrect, incomplete query result. Since Bloom filters don't have false negatives, they are a safe and effective tool for this optimization.
+This property is crucial for Lookahead Information Passing. A false positive is harmless for query correctness. If the Bloom filter for `actor_id`s incorrectly says a certain `roles` tuple *might* match, that tuple is passed on to the real hash join operator. The hash join, being an exact operator, will then discover that there is no match and discard the tuple. We've wasted a little bit of CPU, but the final query result remains correct. A false negative, on the other hand, would be catastrophic. If the filter incorrectly said a `roles` tuple could *not* match when it actually could, we would discard it prematurely, leading to an incorrect, incomplete query result. Since Bloom filters don't have false negatives, they are a safe and effective tool for this optimization.
 
-Let's visualize how this works. Suppose we have a small Bloom filter with `m=16` bits and `k=3` hash functions. We want to add the key `101`.
+For a small example take sixteen bits and three positions for each key. The positions below are stipulated. The filter in `104-buzzdb.cpp` allocates at least 1,024 bits and by default computes four positions from two hashes. Insert `101`.
 
-1.  `hash1(101) % 16 = 2`
-2.  `hash2(101) % 16 = 9`
-3.  `hash3(101) % 16 = 12`
+1. `hash1(101) % 16 = 2`
+2. `hash2(101) % 16 = 9`
+3. `hash3(101) % 16 = 12`
 
 We set the bits at indices 2, 9, and 12.
 
+```lab bloom 1
+A sixteen-bit filter with three positions per key
+Bits 0 to 7 | 0 | 0 | [1] | 0 | 0 | 0 | 0 | 0
+Bits 8 to 15 | 0 | [1] | 0 | 0 | [1] | 0 | 0 | 0
+Inserted | 101
+Positions used | 2, 9, 12
+Operation | Added 101 | -
 ```
-Initial: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
-         ↑   ↑       ↑
-Indices: 0   2       9       12
 
-After:   [0,0,1,0,0,0,0,0,0,1,0,0,1,0,0,0]
-```
+Check for membership of key `250`.
 
-Now, let's check for membership of key `250`.
-
-1.  `hash1(250) % 16 = 5`
-2.  `hash2(250) % 16 = 9`
-3.  `hash3(250) % 16 = 14`
+1. `hash1(250) % 16 = 5`
+2. `hash2(250) % 16 = 9`
+3. `hash3(250) % 16 = 14`
 
 We check the bits at indices 5, 9, and 14. The bit at index 5 is 0. We can immediately conclude that `250` was never added to the filter. We don't even need to check the other bits.
 
-Finally, let's consider a potential false positive. Suppose we add another key, `315`, which hashes to indices 1, 5, and 7. The filter becomes:
+Consider a potential false positive. Suppose we add another key, `315`, which hashes to indices 1, 5, and 7. The filter becomes:
 
-```
-         [0,1,1,0,0,1,0,1,0,1,0,0,1,0,0,0]
+```lab bloom 3
+A sixteen-bit filter with three positions per key
+Bits 0 to 7 | 0 | [1] | 1 | 0 | 0 | [1] | 0 | [1]
+Bits 8 to 15 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 0
+Inserted | 101, 315
+Positions used | 1, 5, 7
+Operation | Added 315 | -
 ```
 
 Now, we test a new key, `422`, which has never been added. Suppose it happens to hash to indices 1, 5, and 12.
 
-1.  `hash1(422) % 16 = 1` -> Bit is 1 (from key 315)
-2.  `hash2(422) % 16 = 5` -> Bit is 1 (from key 315)
-3.  `hash3(422) % 16 = 12` -> Bit is 1 (from key 101)
+1. `hash1(422) % 16 = 1` -> Bit is 1 (from key 315)
+2. `hash2(422) % 16 = 5` -> Bit is 1 (from key 315)
+3. `hash3(422) % 16 = 12` -> Bit is 1 (from key 101)
 
-Since all three bits are 1, the filter reports that `422` *may be* in the set. This is a false positive. The key will be passed on to the next operator in the query plan.
+```lab bloom 4
+A sixteen-bit filter with three positions per key
+Bits 0 to 7 | 0 | [1] | 1 | 0 | 0 | [1] | 0 | 1
+Bits 8 to 15 | 0 | 1 | 0 | 0 | [1] | 0 | 0 | 0
+Inserted | 101, 315
+Positions used | 1, 5, 12
+Operation | Probe 422 | Maybe | [False positive]
+```
+
+A probe of `422` passes the filter. Two of the required bits were set by `315` and the third by `101`. Neither key equals `422`. The join must still test equality.
 
 The probability of a false positive depends on the filter's parameters: `m` (the number of bits), `n` (the number of keys inserted), and `k` (the number of hash functions). The approximate formula is:
 
@@ -391,15 +408,15 @@ The hashing logic in BuzzDB is also worth noting. Generating `k` independent, hi
 
 The `add` method computes a `primary` and `secondary` hash using different salt values. Then, inside the loop, it generates the `i`-th hash by computing `primary + i * secondary`. This approach, known as double hashing or enhanced double hashing, provides a good distribution of hash values at a low computational cost. The `mayContain` method performs the exact same calculation to find the `k` bit indices to check.
 
-### Building and Applying Runtime Filters
+### Construction and use of runtime filters
 
 With the Bloom filter as our core mechanism, let's trace how BuzzDB orchestrates the process of building these filters and then using them to prune tuples during query execution. The logic is managed by the `LookaheadInfoPassingManager` class.
 
 The process begins with a "build" phase, encapsulated in the `LookaheadInfoPassingManager::build` method. This method is called once before the main query plan starts executing. Its job is to identify potential filtering opportunities and construct a Bloom filter for each one.
 
-1.  **Identify Filter Specifications:** The process starts in `deriveFilterSpecs`. This helper function inspects the query's join conditions. For a join like `a.id = r.actor_id`, it generates two potential filter specifications: one where `a` is the source and `r` is the target, and another where `r` is the source and `a` is the target. This is because information could, in theory, flow in either direction.
+1. **Identify Filter Specifications:** The process starts in `deriveFilterSpecs`. This helper function inspects the query's join conditions. For a join like `a.id = r.actor_id`, it generates two potential filter specifications: one where `a` is the source and `r` is the target, and another where `r` is the source and `a` is the target. This is because information could, in theory, flow in either direction.
 
-2.  **Scan the Source and Populate the Filter:** Back in the `build` method, the manager iterates through these specifications. For a given spec, say from `actors` to `roles`, it sets up a temporary query plan to scan the source table (`actors`).
+2. **Scan the Source and Populate the Filter:** Back in the `build` method, the manager iterates through these specifications. For a given spec, say from `actors` to `roles`, it sets up a temporary query plan to scan the source table (`actors`).
 
     ```cpp
     // In LookaheadInfoPassingManager::build
@@ -414,7 +431,7 @@ The process begins with a "build" phase, encapsulated in the `LookaheadInfoPassi
 
     Crucially, this temporary plan includes any `WHERE` clause predicates that apply to the source table. In our example, when building the filter from the `actors` table, the predicate `a.birth_year = 1964` would be applied. This ensures that only the keys that can actually satisfy the query's conditions are added to the filter.
 
-3.  **Add Keys to the Filter:** The manager then executes this small plan, iterating through the qualifying rows from the source table and adding the relevant join key from each row to a new `BloomFilter`.
+3. **Add Keys to the Filter:** The manager then executes this small plan, iterating through the qualifying rows from the source table and adding the relevant join key from each row to a new `BloomFilter`.
 
     ```cpp
     // In LookaheadInfoPassingManager::build
@@ -429,7 +446,7 @@ The process begins with a "build" phase, encapsulated in the `LookaheadInfoPassi
     source_op->close();
     ```
 
-4.  **Store the Filter:** Once populated, the `LipRuntimeFilter` (which contains the Bloom filter and metadata) is stored in a map, keyed by the *target* table's ID. This organizes all the filters that should be applied to a particular table scan. For our example, two filters would be created and associated with the `roles` table: one containing `actor_id`s and one containing `movie_id`s.
+4. **Store the Filter:** Once populated, the `LipRuntimeFilter` (which contains the Bloom filter and metadata) is stored in a map, keyed by the *target* table's ID. This organizes all the filters that should be applied to a particular table scan. For our example, two filters would be created and associated with the `roles` table: one containing `actor_id`s and one containing `movie_id`s.
 
 After the `build` phase is complete, the main query execution begins. To apply the filters, the plan is modified to wrap the scan of the target table (e.g., `roles`) with a special `RuntimeFilterScanOperator`. This operator acts as a gatekeeper.
 
@@ -441,11 +458,11 @@ The `mayPass` method iterates through the list of filters. For each one, it extr
 
 If the tuple passes the checks for all associated Bloom filters, `mayPass` returns `true`, and the `RuntimeFilterScanOperator` emits the tuple to the next operator in the plan (e.g., the hash join). This two-phase process—a one-time build phase followed by a per-tuple application phase—allows LIP to inject runtime knowledge into a statically-defined plan without fundamentally changing its structure.
 
-### The 'Adaptive' Advantage: Learning at Runtime
+### Reordering the tests
 
-So far, the mechanism we've described is a powerful pre-filtering technique. It uses information gathered at the start of the query to avoid work during the main execution. But the truly "adaptive" part of AQP comes from the ability to learn and change behavior *during* execution. BuzzDB's LIP implementation includes a subtle but important feature that does just this: it adapts the order in which filters are applied.
+So far, the mechanism we've described is a powerful pre-filtering technique. It uses information gathered at the start of the query to avoid work during the main execution. But the truly "adaptive" part of AQP comes from the ability to learn and change behavior *during* execution. BuzzDB's LIP implementation includes a feature that does just this: it adapts the order in which filters are applied.
 
-Consider our running example where the `roles` table has two filters applied to it: one for `actor_id` and one for `movie_id`. Let's assume the `a.birth_year = 1964` predicate is extremely selective, eliminating 99.9% of actors. In contrast, the `m.year = 2000` predicate is only moderately selective, eliminating 80% of movies.
+Consider our running example where the `roles` table has two filters applied to it: one for `actor_id` and one for `movie_id`. Suppose the `a.birth_year = 1964` predicate is extremely selective, eliminating 99.9% of actors. In contrast, the `m.year = 2000` predicate is only moderately selective, eliminating 80% of movies.
 
 Which filter should we check first? If the two probes cost about the same, we'd like to start with the filter that rejects more *roles*. That's a different question from how many actors survived. One busy actor can appear in hundreds of roles. And a Bloom filter lets some nonmembers through. We can do better than guessing: let's count.
 
@@ -479,28 +496,37 @@ static bool betterFilterOrder(const LipRuntimeFilter& left,
 
 Each `LipRuntimeFilter` object tracks `probes` (how many times it was checked) and `rejected` (how many times it returned false). The `rejectRate()` is simply `rejected / probes`. The `betterFilterOrder` comparator function sorts the filters in descending order of their rejection rate.
 
-Let's trace how this works with a simple example. Suppose we have two filters, F1 (from `actors`) and F2 (from `movies`), applied to the `roles` table. Initially, they are in the arbitrary order [F1, F2].
+Let F1 test the actor and F2 the movie. Suppose F2 alone rejects each of the first two rows, both tests pass the third, F1 alone rejects rows 4 through 7, and F2 alone rejects row 8. Each fraction below is the number of rejections divided by the number of probes of that filter, after the indicated row.
 
-Let's give the first few rows a chance to vote. The counters below are cumulative, and each fraction shows rejections divided by the number of times that filter was actually consulted.
+```lab filters 8
+Rejections per probe after each row
+Target | Order | Tested | F1 | F2
+Row 1 | +F1, F2 | F1, F2 | 0/1 | 1/1
+Row 2 | +F2, F1 | F2 | 0/1 | 2/2
+Row 3 | F2, F1 | F2, F1 | 0/2 | 2/3
+Row 4 | +F2, F1 | F2, F1 | 1/3 | 2/4
+Row 5 | F2, F1 | F2, F1 | 2/4 | 2/5
+Row 6 | F2, F1 | F2, F1 | 3/5 | 2/6
+Row 7 | F2, F1 | F2, F1 | 4/6 | 2/7
+Row 8 | +F1, F2 | F1, F2 | 4/7 | 3/8
+```
 
-| Before target row | F1 so far | F2 so far | Order for this row |
-| ---: | :--- | :--- | :--- |
-| 1 | No probes | No probes | F1, F2 |
-| 2 | 0/1 | 1/1 | F2, F1 |
-| 4 | 0/2 | 2/3 | F2, F1 |
+The procedure reconsiders the order **before** rows 1, 2, 4 and 8. On row 2 it tries F2 first because F2 rejected the first row. F1 is not consulted on row 2. At the start of row 8 the fractions are 4/6 and 2/7. F1 is tried first again. The comparison uses only the observations available when the decision is made.
 
-Row 1 passes F1 and fails F2. Before we even touch row 2, F2 moves to the front. Suppose it rejects row 2 outright. F1 never sees that row. Row 3 passes both filters. By the time row 4 arrives, F2 has seen three rows and F1 only two.
+> #### True or false?
+>
+> Two tests are applied to 100 rows, stopping at the first rejection. A alone rejects 70 rows and B alone rejects 20. Trying A first saves 50 test calls.
+>
+> **True.** A first gives 100 plus 30 calls. B first gives 100 plus 80. We need no assumption about overlap to count the second calls.
 
-The next chances to reorder come just before rows 8, 16, 32, and so on. At row 1024 we have evidence from the first 1023 rows, not a freshly completed batch of 1024. As the stream gets longer, we spend less and less of our time rearranging the furniture.
+### Dependence on join order
 
-### The Payoff: Achieving Plan Robustness
-
-Our three-table example has done its job. Let's put it aside and look at the larger query in `runImdbLookaheadInfoPassing`. In v104, the rows we're looking for involve U.S. production companies, movies, ratings, and release dates. The query refers to nine tables counting both aliases of `info_type`. There isn't an `actors` table hiding in the plan.
+Our three-table example has done its job. Put it aside and look at the larger query in `runImdbLookaheadInfoPassing`. In v104, the rows we're looking for involve U.S. production companies, movies, ratings, and release dates. The query refers to nine tables counting both aliases of `info_type`. There isn't an `actors` table hiding in the plan.
 
 The driver lets us run two little races:
 
-1.  **Written order, without and with LIP.** Keep the join order fixed. How much work can a Bloom filter save us before the rows reach a join?
-2.  **Cascades, without and with LIP.** Let the optimizer choose a plan first. If an index already keeps most of the unwanted rows out, how much is left for a filter to do?
+1. **Written order, without and with LIP.** Keep the join order fixed. How much work can a Bloom filter save us before the rows reach a join?
+2. **Cascades, without and with LIP.** Let the optimizer choose a plan first. If an index already keeps most of the unwanted rows out, how much is left for a filter to do?
 
 Compare `rows` across all four runs. Rejecting a million candidates early would be a poor bargain if we lost a single answer. Next, look at `early_rejections`. That's a count of work avoided, not a time saving. The driver reports `filter_build` separately, so include it with `elapsed` when deciding whether the filters paid for themselves.
 
@@ -519,34 +545,30 @@ You are running a star-join query on a data warehouse. The fact table, `sales`, 
 
 The query optimizer, due to bad statistics, chooses a plan that scans the entire `sales` table first before joining with the dimension tables. Assume that Lookahead Information Passing is enabled and that the Bloom filters it creates are perfect (i.e., they have a 0% false positive rate). Assume sales are spread uniformly over the product and store keys, and the two tests are independent.
 
-1.  Without LIP, how many rows will be fed from the `sales` table scan into the first join operator?
-2.  With LIP enabled, and assuming the system has adapted to apply the most selective filter first, how many rows will be fed from the `sales` table scan into the first join operator?
-3.  By what factor did LIP reduce the number of rows processed by the join?
+1. Without LIP, how many rows will be fed from the `sales` table scan into the first join operator?
+2. With LIP enabled, and assuming the system has adapted to apply the most selective filter first, how many rows will be fed from the `sales` table scan into the first join operator?
+3. By what factor did LIP reduce the number of rows processed by the join?
 
 **Solution:**
 
-1.  Without LIP, the plan executes a full table scan on `sales`. The entire table is read and sent to the join operator.
-    -   Rows processed: **1,000,000,000**
+1. Without LIP, the plan executes a full table scan on `sales`. The entire table is read and sent to the join operator.
+    - Rows processed: **1,000,000,000**
 
-2.  With LIP, two Bloom filters are created. The `products` filter has a selectivity of 1% (it passes 1% of rows), and the `stores` filter has a selectivity of 50%. The adaptive mechanism will apply the more selective `products` filter first.
-    -   Rows after `products` filter: `1,000,000,000 * 0.01 = 10,000,000`
-    -   These 10 million rows are then checked against the `stores` filter.
-    -   Rows after `stores` filter: `10,000,000 * 0.50 = 5,000,000`
-    -   Total rows passed to the join operator: **5,000,000**
+2. With LIP, two Bloom filters are created. The `products` filter has a selectivity of 1% (it passes 1% of rows), and the `stores` filter has a selectivity of 50%. The adaptive mechanism will apply the more selective `products` filter first.
+    - Rows after `products` filter: `1,000,000,000 * 0.01 = 10,000,000`
+    - These 10 million rows are then checked against the `stores` filter.
+    - Rows after `stores` filter: `10,000,000 * 0.50 = 5,000,000`
+    - Total rows passed to the join operator: **5,000,000**
 
-3.  The reduction factor is the ratio of the rows processed without LIP to the rows processed with LIP.
-    -   Factor = `1,000,000,000 / 5,000,000 = 200`
-    -   LIP reduced the amount of data entering the expensive join pipeline by a factor of **200**. Reversing the filters would send the same five million rows to the join. What changes is how many rows need a second probe: ten million with products first, five hundred million with stores first.
+3. The reduction factor is the ratio of the rows processed without LIP to the rows processed with LIP.
+    - Factor = `1,000,000,000 / 5,000,000 = 200`
+    - LIP reduced the amount of data entering the expensive join pipeline by a factor of **200**. Reversing the filters would send the same five million rows to the join. What changes is how many rows need a second probe: ten million with products first, five hundred million with stores first.
 
-## UDF-Aware Optimization: Seeing Inside the Black Box
+## A lookup in a user-defined function
 
-Database systems are not just for storing and retrieving data; they are powerful platforms for computation. One of the most flexible features for extending this computational power is the User-Defined Function, or UDF. UDFs allow developers to encapsulate complex business logic, custom calculations, or data transformations directly within the database, making them callable from any SQL query. Imagine a function `calculate_sales_tax(state, amount)` or `is_premium_customer(customer_id)`. These functions hide complexity and promote code reuse, which are hallmarks of good software engineering.
+A programmer who writes `info_type_name(id)` in three queries has avoided writing the same lookup three times. If the system calls the function once for every row, the programmer's economy need not extend to the computer.
 
-This convenience, however, has historically come at a steep price. To the query optimizer, a UDF is a complete mystery—an opaque black box. When the optimizer encounters a predicate like `WHERE is_premium_customer(c.id)`, it has no insight into what that function actually *does*. How expensive is it to run? Will it return `true` for 1% of customers or 99% of them? Does it read from other tables? Does it launch nuclear missiles? The optimizer has no way to know.
-
-A cost-based optimizer can still use a default estimate for an unfamiliar function. It might even move the test closer to the scan if it knows that doing so is safe. What it cannot see inside an opaque lookup is the other table involved. How can we ask it to choose a join order for a table it doesn't know is there?
-
-Source excerpts:
+Suppose the function looks up an identifier in a table. A cost estimate for the function might persuade the optimizer to call it less often. No estimate, however accurate, tells the optimizer that the table inside the function could be the *first* table of a join. For this purpose we need a description of the computation.
 
 #### `UdfPredicateClause` in `105-buzzdb.cpp:4081-4085` <a id="ch31-udfpredicateclause-4081-4085"></a>
 
@@ -674,11 +696,11 @@ The example IMDB query that uses the `info_type_name` scalar UDF, which serves a
 
 This section explores how a modern database system can overcome this limitation. We will see how BuzzDB's query rewriter can peer inside certain types of UDFs, understand their logic, and transform them into standard relational algebra. This process, sometimes called "algebrization" or "UDF inlining," converts the optimizer's blind spot into a clear window of opportunity. By replacing the opaque function call with equivalent joins and filters, the rewriter makes the UDF's logic a first-class citizen that the main Cascades optimizer can reason about, reorder, and aggressively optimize, often leading to performance improvements of several orders of magnitude.
 
-### The Problem: The Optimizer's Blind Spot
+### What is known about the function?
 
-Let's consider a concrete example from the IMDB dataset used throughout this book. Suppose we want to find information about movies, but we need to filter them based on a specific type of metadata, such as their release dates. The `movie_info` table stores metadata, and it has a column `info_type_id` that is a foreign key to the `info_type` table. The `info_type` table maps these integer IDs to human-readable strings like 'rating', 'plot', or 'release dates'.
+In the film database, `movie_info.info_type_id` refers to a row of `info_type`. The latter gives a name, such as 'rating' or 'plot', for each identifier.
 
-To make queries more readable, a database administrator might define a UDF, `info_type_name(id)`, which takes an `info_type_id` and returns the corresponding name. A query could then use a very intuitive predicate:
+Let the **user-defined function** (UDF) `info_type_name(id)` supply the name. We can then write the following predicate:
 
 ```sql
 ...
@@ -692,35 +714,35 @@ This struct captures the essential information: the function's name (`info_type_
 
 Because the optimizer cannot see inside this box, it must make the most conservative assumptions possible.
 
-1.  **Cost:** The optimizer has no idea how expensive the function is. It might be a simple arithmetic operation, or it might be a complex simulation that takes seconds to run. Lacking information, most systems assign a fixed, arbitrary high cost to UDFs to discourage plans that call them frequently.
-2.  **Selectivity:** The optimizer cannot guess what percentage of rows will satisfy the predicate. A good guess is crucial for choosing the right join algorithms and ordering for the rest of the query. Is `info_type_name(...) = 'release_dates'` a very selective filter that will eliminate 99.9% of rows, or is it a common value that will let most rows pass? Without knowing the function's logic or the data distribution of its output, the optimizer is forced to use a default, often inaccurate, heuristic—a magic number like 10% or 33%.
-3.  **Reordering:** Since the function's behavior is unknown, the optimizer cannot safely reorder it. It can't push the predicate down the plan tree to filter rows earlier, because the function might depend on columns that are only available after a join. It can't use an index to satisfy the predicate, because an index on `mi.info_type_id` stores integer IDs, and the optimizer has no way of knowing which ID corresponds to the string `'release_dates'`.
+1. **Cost:** The optimizer has no idea how expensive the function is. It might be a simple arithmetic operation, or it might be a complex simulation that takes seconds to run. Lacking information, most systems assign a fixed, arbitrary high cost to UDFs to discourage plans that call them frequently.
+2. **Selectivity:** The optimizer cannot guess what percentage of rows will satisfy the predicate. A good guess is crucial for choosing the right join algorithms and ordering for the rest of the query. Is `info_type_name(...) = 'release_dates'` a very selective filter that will eliminate 99.9% of rows, or is it a common value that will let most rows pass? Without knowing the function's logic or the data distribution of its output, the optimizer is forced to use a default, often inaccurate, heuristic—a magic number like 10% or 33%.
+3. **Reordering:** Since the function's behavior is unknown, the optimizer cannot safely reorder it. It can't push the predicate down the plan tree to filter rows earlier, because the function might depend on columns that are only available after a join. It can't use an index to satisfy the predicate, because an index on `mi.info_type_id` stores integer IDs, and the optimizer has no way of knowing which ID corresponds to the string `'release_dates'`.
 
 The result is a rigid and inefficient execution strategy. The optimizer will construct a plan that computes the full join result leading up to the filter, and then, for every single tuple produced, it will invoke the UDF. This tuple-at-a-time execution model is one of the slowest ways to process data in a database system.
 
-### The Slow Path: Opaque, Per-Row Execution
+### One call per row
 
-When BuzzDB's optimizer is configured to treat UDFs as opaque, it generates a physical plan that includes an `OpaqueScalarUdfPredicate`. This operator is the embodiment of the "slow path." It sits in the plan tree like a toll booth, stopping every row that comes its way to execute the UDF and check the result. Let's examine its implementation to understand the performance consequences.
+When BuzzDB's optimizer is configured to treat UDFs as opaque, it generates a physical plan that includes an `OpaqueScalarUdfPredicate`. This operator is the embodiment of the "slow path." It sits in the plan tree like a toll booth, stopping every row that comes its way to execute the UDF and check the result. Consider its implementation to understand the performance consequences.
 
 The core logic resides in the [`check` (lines 4787-4816)](#ch31-opaquescalarudfpredicate-4787-4818) method, which is called by the query executor for each input row.
 
 The behavior is simple and direct. For each tuple represented by `tupleFields`:
 
-1.  `stats.candidate_rows++`: A counter is incremented. This tells us exactly how many rows are being fed into the UDF filter.
-2.  `evaluator.matches(...)`: The `evaluator` object is called. This is the component that contains the actual logic for the UDF. It extracts the argument value from the current tuple (e.g., the integer value of `mi.info_type_id`) and executes the function. If the function's return value does not match the required value (e.g., `'release_dates'`), `matches` returns `false`.
-3.  `return false`: If the UDF predicate is not satisfied, the `check` method immediately returns `false`, and the current row is discarded.
-4.  `stats.passed_rows++`: If the loop completes (meaning all UDF predicates on this tuple passed), another counter is incremented.
-5.  `return true`: The method returns `true`, and the row is allowed to continue to the next operator in the plan.
+1. `stats.candidate_rows++`: A counter is incremented. This tells us exactly how many rows are being fed into the UDF filter.
+2. `evaluator.matches(...)`: The `evaluator` object is called. This is the component that contains the actual logic for the UDF. It extracts the argument value from the current tuple (e.g., the integer value of `mi.info_type_id`) and executes the function. If the function's return value does not match the required value (e.g., `'release_dates'`), `matches` returns `false`.
+3. `return false`: If the UDF predicate is not satisfied, the `check` method immediately returns `false`, and the current row is discarded.
+4. `stats.passed_rows++`: If the loop completes (meaning all UDF predicates on this tuple passed), another counter is incremented.
+5. `return true`: The method returns `true`, and the row is allowed to continue to the next operator in the plan.
 
 There's a useful distinction hiding in the counters printed by `runImdbScalarUdfInlining`. Suppose a hundred rows reach a single UDF predicate and only six pass. We've made a hundred function calls, but we haven't scanned `info_type` a hundred times. The evaluator in v105 builds a lookup cache on first use. The remaining calls probe that cache.
 
 Why bother optimizing a cached lookup? Because the fastest way to handle the other 94 rows might be to avoid fetching them in the first place.
 
-### The Solution: Rewriting UDFs as Joins
+### Replacing a lookup by a join
 
 BuzzDB knows something quite specific about `info_type_name`: it's a lookup in a table. The `QueryRewriter` can expose that table to the optimizer before the search begins. This is a small, concrete example of UDF inlining, not a general compiler for arbitrary function bodies.
 
-The `QueryRewriter::inlineScalarUdfs` method is the engine of this transformation. It takes the initial `QueryComponents` struct, which contains the parsed representation of the query, and returns a new, modified version. Let's trace its execution for our `info_type_name` UDF.
+The `QueryRewriter::inlineScalarUdfs` method is the engine of this transformation. It takes the initial `QueryComponents` struct, which contains the parsed representation of the query, and returns a new, modified version. Trace its execution for our `info_type_name` UDF.
 
 The method begins by iterating over all `UdfPredicateClause` instances found by the parser (see [`QueryRewriter`, lines 4580-4615](#ch31-queryrewriter-4577-4616)).
 
@@ -729,10 +751,10 @@ Inside the loop, the rewriter performs a series of surgical modifications to the
 **Step 1: Look Up the UDF Definition** ([lines 4582-4583](#ch31-queryrewriter-4577-4616)).
 
 The first step is to consult a special `ScalarUdfCatalog`. This catalog stores metadata about UDFs that are known to be "inlinable." For `info_type_name`, the catalog contains the crucial information the optimizer was missing: this function is not arbitrary code, but a simple key-value lookup. It's equivalent to a `SELECT info FROM info_type WHERE id = ?`. The catalog entry for `info_type_name` would specify:
-*   `lookup_table`: `info_type`
-*   `lookup_key_column`: `id`
-*   `return_column`: `info`
-*   `default_alias`: `it_udf`
+* `lookup_table`: `info_type`
+* `lookup_key_column`: `id`
+* `return_column`: `info`
+* `default_alias`: `it_udf`
 
 There's a promise behind that word *key*. Suppose two rows in `info_type` have the same `id`, and both say `release_dates`. The scalar cache stores one value per ID, with a later entry replacing an earlier one. A join would produce two matches for the same movie row. We've just doubled part of the answer. For this rewrite we need unique lookup keys and matching behavior when a key is absent. Here a cache miss makes the predicate false, just as an inner join with no match drops the row.
 
@@ -760,21 +782,21 @@ This code adds a new `FilterClause` to the `components.filters` vector. The filt
 
 Finally, the rewriter cleans up by removing the original, opaque UDF predicate (see [`QueryRewriter`, line 4614](#ch31-queryrewriter-4577-4616)).
 
-The black box is gone, completely replaced by standard, transparent relational clauses.
+The lookup table now occurs explicitly in the query.
 
-Let's visualize the transformation of the `QueryComponents` struct.
+Consider the transformation of the `QueryComponents` struct.
 
 **Before Inlining:**
-*   `table_refs`: Contains `movie_info AS mi`, `title AS t`, etc. Does **not** contain a second reference to `info_type`.
-*   `joins`: Contains the original joins from the query.
-*   `filters`: Contains filters like `{ct.kind} = production_companies`.
-*   `udf_predicates`: Contains one entry: `{ function_name: "info_type_name", argument: "mi.info_type_id", value_text: "release_dates" }`.
+* `table_refs`: Contains `movie_info AS mi`, `title AS t`, etc. Does **not** contain a second reference to `info_type`.
+* `joins`: Contains the original joins from the query.
+* `filters`: Contains filters like `{ct.kind} = production_companies`.
+* `udf_predicates`: Contains one entry: `{ function_name: "info_type_name", argument: "mi.info_type_id", value_text: "release_dates" }`.
 
 **After Inlining:**
-*   `table_refs`: Now also contains `{ id: ..., table_name: "info_type", alias: "it_udf" }`.
-*   `joins`: Now also contains a join between `mi.info_type_id` and `it_udf.id`.
-*   `filters`: Now also contains a filter where `it_udf.info` must equal `'release_dates'`.
-*   `udf_predicates`: Is now **empty**.
+* `table_refs`: Now also contains `{ id: ..., table_name: "info_type", alias: "it_udf" }`.
+* `joins`: Now also contains a join between `mi.info_type_id` and `it_udf.id`.
+* `filters`: Now also contains a filter where `it_udf.info` must equal `'release_dates'`.
+* `udf_predicates`: Is now **empty**.
 
 The `runImdbScalarUdfInlining` test confirms this transformation:
 
@@ -785,55 +807,70 @@ Froid-style rewrite:
   tables after inlining=8, scalar UDF predicates=0
 ```
 
-With that key constraint in place, we've expressed the same test in a language Cascades understands: tables, joins, and filters.
+The equality of the results depends on the lookup key. Suppose there is one row of `movie_info` and its key occurs once in `info_type`, with value `release_dates`.
 
-### Unlocking the Optimizer's Power
+```lab lookup 3
+Lookup of a single key in info_type
+Input | One movie_info row
+Rows with key | 1
+Scalar calls | 1
+Rows retained | 1
+Join on ID | 1
+After filter | 1
+Key constraint | [Unique]
+Equivalent | For this lookup
+```
 
-The query rewriter's work is done, but the real magic is about to begin. The transformed `QueryComponents` are now fed to the main Cascades optimizer, which can finally bring its full power to bear on the logic that was previously hidden inside the UDF.
+Now put a second copy of that entry in the dictionary. The scalar test still retains one movie row. The join supplies two copies of it. Even agreement of the two dictionary values does not justify the substitution.
+
+### Plans for the rewritten query
+
+Cascades receives the revised `QueryComponents`. It can now consider access paths for the lookup table along with those for the other tables.
 
 The new join and filter are no different from any others in the query. This means the optimizer can:
 
-1.  **Estimate Costs and Selectivities:** The optimizer can now consult the system catalog for statistics on the `info_type` table. It can ask questions like:
-    *   How many rows are in `info_type`? (It's a very small table).
-    *   What is the data distribution of the `info` column? How many distinct values are there?
-    *   Specifically, what is the frequency of the value `'release_dates'`?
+1. **Estimate Costs and Selectivities:** The optimizer can now consult the system catalog for statistics on the `info_type` table. It can ask questions like:
+    * How many rows are in `info_type`? (It's a small table).
+    * What is the data distribution of the `info` column? How many distinct values are there?
+    * Specifically, what is the frequency of the value `'release_dates'`?
 
     The catalog will report that `'release_dates'` is just one of many possible info types, making the new filter `it_udf.info = 'release_dates'` highly selective. The optimizer now knows that this condition will eliminate a vast majority of the rows from `info_type`, a critical piece of information for cost-based optimization.
 
-2.  **Explore Join Orders:** The original query involved a complex multi-way join. With the opaque UDF, the lookup table wasn't available for join ordering. Now, the join with `it_udf` and its associated filter is just another participant in the join-ordering problem. The optimizer's search algorithm will explore dozens or hundreds of different join permutations. It might discover that the most efficient plan is to start with the `info_type` table, apply the highly selective filter for `'release_dates'` (which immediately reduces the data to a single row), and then use that single row to probe the other, much larger tables. Pushing a selective filter to be executed as early as possible is one of the most fundamental heuristics in query optimization.
+2. **Explore Join Orders:** The original query involved a complex multi-way join. With the opaque UDF, the lookup table wasn't available for join ordering. Now, the join with `it_udf` and its associated filter is just another participant in the join-ordering problem. The optimizer's search algorithm will explore dozens or hundreds of different join permutations. It might discover that the most efficient plan is to start with the `info_type` table, apply the highly selective filter for `'release_dates'` (which immediately reduces the data to a single row), and then use that single row to probe the other, much larger tables. Pushing a selective filter to be executed as early as possible is one of the most fundamental heuristics in query optimization.
 
-3.  **Choose Physical Implementations:** Most importantly, the optimizer can now consider using indexes to satisfy the new join and filter. The `movie_info` table in the IMDB schema has an index on the `info_type_id` column. Before, this index was useless for the UDF predicate. Now, it's a gold mine. The optimizer can generate a plan that uses a fast index lookup.
+3. **Choose Physical Implementations:** Most importantly, the optimizer can now consider using indexes to satisfy the new join and filter. The `movie_info` table in the IMDB schema has an index on the `info_type_id` column. Before, this index was useless for the UDF predicate. Now, it's a gold mine. The optimizer can generate a plan that uses a fast index lookup.
 
-Let's contrast the abstract shape of the execution plans before and after inlining.
+Contrast the abstract shape of the execution plans before and after inlining.
 
 **Before Inlining (Opaque UDF):**
 
 Here's one possible shape. The opaque predicate can run as soon as its argument is available, but it can't supply a lookup key for an index probe into `movie_info`.
 
-```
-          HashJoin(...)
-           /         \
-         ...        Filter(info_type_name(...) = 'release_dates')
-                       |
-                    Scan(movie_info)
+```scheme tree
+-: Hash join
+0: Other input | 0: Test info_type_name
+1: Scan movie_info
 ```
 
 **After Inlining (Optimized Plan):**
 
-The optimizer has the freedom to find a much better plan. It can use the new filter on `info_type` to drive the entire query, using an index to efficiently find the matching `movie_info` rows.
+After the substitution one possible plan starts with the rows of `info_type` for which `info = 'release_dates'`.
 
-```
-          IndexNestedLoopJoin
-             /             \
-   Filter(info =            Index probe on
-     'release_dates')       movie_info.info_type_id
-          |
-   Scan(info_type AS it_udf)
+```scheme tree
+-: Index nested loops
+0: Filter on info | 0: Probe movie_info
+0: Scan info_type | 1: Key: info_type_id
 ```
 
-Now the little table can go first. Each matching `info_type` row gives us an ID to probe in `movie_info`. Whether that's cheaper than a scan depends on how many movie rows we fetch and where they live.
+Each qualifying `info_type` row supplies a key for the index on `movie_info.info_type_id`. The cost depends on how many movie rows are fetched and on which pages they occupy.
 
-### The Payoff: From Black Box to First-Class Citizen
+> #### True or false?
+>
+> If the lookup table has two identical matches for a key, replacing one scalar lookup by an ordinary equality join preserves the number of copies of the input row.
+>
+> **False.** The scalar lookup returns one value. The join supplies one pair per matching row. Equal values do not make the second pair disappear.
+
+### Comparing the two executions
 
 The `runImdbScalarUdfInlining` driver gives us two plans for the same question. Before comparing their prices, read the line near the end of the output labeled `row-count check`. A mismatch ends the experiment right there. A match is encouraging, but two answers of the same length needn't contain the same rows. For a stronger check, compare the projected rows, including duplicates.
 
@@ -851,7 +888,7 @@ The inlined plan reports zero UDF calls. Wonderful! Have we made the lookup free
 
 #### Check Your Understanding
 
-1.  **Problem:** A company's product database has a UDF `get_category_name(cat_id)` that is defined as `SELECT name FROM categories WHERE id = cat_id`. An analyst writes the following query to find all electronic products:
+1. **Problem:** A company's product database has a UDF `get_category_name(cat_id)` that is defined as `SELECT name FROM categories WHERE id = cat_id`. An analyst writes the following query to find all electronic products:
     ```sql
     SELECT p.name, p.price
     FROM products AS p
@@ -859,17 +896,13 @@ The inlined plan reports zero UDF calls. Wonderful! Have we made the lookup free
     ```
     Assuming `categories.id` is unique and a missing category fails the test, rewrite the query to inline the UDF. What would change if two categories shared an ID?
 
-2.  **Design Question:** The UDF inlining mechanism in BuzzDB relies on a `ScalarUdfCatalog` that stores metadata about which UDFs are simple table lookups. What are the advantages and disadvantages of this catalog-based approach compared to a system that tries to parse and analyze the SQL or procedural code inside *any* UDF to determine if it can be inlined?
+2. **Design Question:** The UDF inlining mechanism in BuzzDB relies on a `ScalarUdfCatalog` that stores metadata about which UDFs are simple table lookups. What are the advantages and disadvantages of this catalog-based approach compared to a system that tries to parse and analyze the SQL or procedural code inside *any* UDF to determine if it can be inlined?
 
-## Conclusion: The Evolving Optimizer
+## When information becomes available
 
-A classic cost-based optimizer operates like a fortune teller, gazing into a crystal ball of table statistics to predict the cheapest path through a vast universe of possible query plans. It makes its best guess before a single row is ever processed. For decades, this model of static, ahead-of-time optimization has been the bedrock of relational database performance. When the statistics are accurate and the query patterns are predictable, it works remarkably well.
+In the first experiment we left the join order alone and changed which rows reached the joins. In the second we changed the expression presented to the optimizer and thereby made other orders possible.
 
-But what happens when the crystal ball is cloudy? Cardinality estimates, which are the foundation of cost models, can be notoriously inaccurate. They might be stale, or they might fail to capture complex correlations between data columns. Furthermore, modern applications increasingly push complex logic into the database using User-Defined Functions (UDFs), effectively hiding crucial details from the optimizer behind an opaque interface. A query plan built on faulty assumptions can lead to disastrous performance, turning a sub-second query into one that runs for hours.
-
-To deliver robust performance on complex, real-world analytical workloads, modern database systems have evolved beyond purely static optimization. They employ techniques that either expand the optimizer's knowledge at compile-time or adapt to reality at runtime. This chapter explored two such approaches implemented in BuzzDB: UDF-aware optimization through inlining and adaptive query processing through Lookahead Information Passing.
-
-Source excerpts:
+It is useful to ask in each case for the justification of the change. A negative filter result must exclude a match. A replacement for a scalar lookup must account for the number of matches, including the case of none. These are conditions on the answers, not on the running times.
 
 #### `runImdbLookaheadInfoPassing` in `104-buzzdb.cpp:8955-8988` <a id="ch31-runimdblookaheadinfopassing-8955-8988"></a>
 
@@ -948,7 +981,7 @@ The driver reports how many rows reached the opaque function and how often it wa
 9184	}
 ```
 
-### Reacting vs. Expanding: Two Paths to Robustness
+### Filtering and rewriting compared
 
 The experiments differ in when we learn enough to avoid a lookup.
 
@@ -963,20 +996,20 @@ With UDF inlining, the useful discovery comes earlier. Given a unique lookup key
 | **Mechanism** | Test keys against Bloom filters at runtime | Rewrite the logical query to expose the lookup |
 | **What stays the same** | The chosen join order | The result of the original expression |
 
-### The Future of Optimization
+### The remaining cost of a query
 
-An executor that counts the rows leaving a join could ask the optimizer to plan the remaining joins again. The value of that count depends on when it arrives. Halfway through a long query it might save us minutes. After the last expensive join it's mostly useful for the next run.
+An executor can count the rows leaving a join and ask the optimizer to reconsider the work that remains. A count obtained after the last expensive operation is quite accurate and rather late. It may be of use next time.
 
 > **Check Your Understanding**
 >
 > 1.  Consider a query where the optimizer's cardinality estimates are perfect, and it produces the true optimal join order. Would you expect Lookahead Information Passing (LIP) to provide a significant performance boost? Why or why not?
 > 2.  Imagine a UDF that performs a complex, non-SQL-expressible calculation (e.g., a machine learning model inference) without accessing any other database tables. Would UDF inlining, as implemented in BuzzDB, be applicable or effective? Explain.
 
-Our first sales report would be a poor candidate for all this machinery. Seven sales, four products. By the time we'd gathered enough statistics to choose a plan, we could have printed the totals.
+For the seven sales in Chapter 1 we should probably have finished adding by the time we had decided how to add them.
 
-Product 1 came to 300, as you may remember. If the eighth sale is another 25 for product 1, the next report ought to say 325. We can get that answer by scanning a file, looking up a running total in a hash table, or adding a column of figures a batch at a time.
+The total for product 1 was 300. If the eighth sale is 25 for product 1, the next report ought to say 325. We can compute it from the file of sales, maintain a running total in a hash table, or sum a column a batch at a time.
 
-In Chapter 1, entering that eighth sale meant editing `main`. By now we can change our minds about how to run the whole report without troubling the cashier again.
+In our first program the eighth sale required a change to `main`. We wanted the cashier to be able to enter a sale without changing the program. We have also arranged for the programmer to change the method of computing the report without asking the cashier to enter the sales again.
 
 ## Key Terms
 
@@ -1021,6 +1054,14 @@ A scalar lookup builds a dictionary from `(7, drama), (7, comedy), (9, comedy)` 
 1. Compare filtering for drama with joining to every matching dictionary row and keeping drama. List both output bags. Repeat for comedy.
 2. Give a constraint on the dictionary that makes the rewrite safe for this equality test. If duplicates are legal, what ordering information would the rewrite need?
 
+### Cumulative Problem: The sales report again
+
+The program of Chapter 1 now calls a function to find a department for each product. It reports sales by product for a specified department. We propose to replace the call by a join and to build a Bloom filter on the selected product numbers.
+
+1. State the conditions on missing and repeated product numbers under which the join preserves the sums. Give a file on which omitting one of the conditions changes a sum.
+2. Give a trace containing a sale rejected by the filter, a false positive and a genuine match. Say where each sale ceases to be considered or enters the sum.
+3. Design a comparison of the two programs that detects a wrong answer even when the grand totals agree. Specify separately what to count to explain a difference in running time.
+
 ## Recommended Papers
 
 ### Changing a route while rows are in flight
@@ -1029,7 +1070,7 @@ A scalar lookup builds a dictionary from `(7, drama), (7, comedy), (9, comedy)` 
 
 Ron Avnur and Joseph M. Hellerstein. *SIGMOD*, 2000.
 
-Compare choosing the next operator for a tuple with BuzzDB's periodic filter reordering. What information can one decision use that the other lacks?
+An eddy may choose the next operator for an individual tuple. BuzzDB periodically chooses one order of the filters for a table. Until the next comparison every row of the table encounters the same first test.
 
 ### The work behind a scalar call
 
@@ -1037,4 +1078,4 @@ Compare choosing the next operator for a tuple with BuzzDB's periodic filter reo
 
 Karthik Ramachandra et al. *Proceedings of the VLDB Endowment*, 2017.
 
-Find a function whose translation exposes relational work. Which assumptions would you check before applying a similar translation to the movie dictionary?
+A lookup concealed in a function call can become a join. The substitution must preserve the number of copies of each row as well as the values returned. The duplicate dictionary entry in the example separates these requirements.

@@ -7,6 +7,7 @@ import html
 import json
 import re
 import textwrap
+import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 CHAPTERS = ROOT / "chapters"
+PROLOGUE = CHAPTERS / "prologue.md"
+APPENDIX = CHAPTERS / "appendix.md"
 OUTPUT_ROOT = ROOT / "output"
 GLOBAL_TOC_PATH = ROOT / "configs" / "global_toc.json"
 PDF_OUT = OUTPUT_ROOT / "pdf" / "buzzbook.pdf"
@@ -23,6 +26,7 @@ MANIFEST_OUT = OUTPUT_ROOT / "tokensmith" / "buzzbook.manifest.json"
 BOOK = json.loads(GLOBAL_TOC_PATH.read_text(encoding="utf-8"))
 BOOK_TITLE = BOOK["title"]
 BOOK_SUBTITLE = BOOK["subtitle"]
+BOOK_VERSION = f'Version {BOOK["version"]} ({BOOK["version_date"]})'
 CREDITS = (
     "Original text and illustrations: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).",
     "Code: [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0). "
@@ -162,8 +166,25 @@ def normalize_ascii(value: str) -> str:
     return value
 
 
+# The built-in PDF fonts cannot print these operators. Keep the substitutions
+# out of normalize_ascii: that function also determines public section IDs.
+PDF_MATH = str.maketrans({
+    "\u22c8": "JOIN", "\u2a1d": "JOIN", "\u2248": "~=", "\u2261": "==",
+    "\u2308": "ceil(", "\u2309": ")", "\u03bc": "micro", "\u03b3": "gamma",
+    "\u03c0": "pi", "\u222a": "union", "\u2229": "intersection",
+    "\u2208": "in", "\u2282": "subset of", "\u2193": "down",
+})
+
+
 def pdf_safe(value: str) -> str:
     value = normalize_ascii(value)
+    if not value.isascii():
+        value = value.replace("\u03bcs", "us").translate(PDF_MATH)
+        # A run of superscripts is one exponent, e.g. 10^18, not 10^1^8.
+        value = re.sub(r"[\u2070\u00b9\u00b2\u00b3\u2074-\u2079\u1d3a]+",
+                       lambda m: "^" + unicodedata.normalize("NFKC", m[0]), value)
+        value = re.sub(r"[\u2080-\u2089\u1d62\u2c7c]+",
+                       lambda m: "_" + unicodedata.normalize("NFKC", m[0]), value)
     return value.encode("latin-1", "replace").decode("latin-1")
 
 
@@ -255,6 +276,10 @@ def repair_malformed_fences(markdown: str) -> str:
         repaired.append("```")
     return "\n".join(repaired)
 
+def prologue_text() -> str:
+    return PROLOGUE.read_text(encoding="utf-8").removeprefix("# Prologue\n").strip()
+
+
 def strip_chapter_title(markdown: str) -> str:
     lines = markdown.splitlines()
     if lines and CHAPTER_TITLE_RE.match(lines[0].strip()):
@@ -296,6 +321,16 @@ def parse_code_fence(info: str) -> tuple[str, tuple[range, ...]]:
         first, _, last = item.partition("-")
         ranges.append(range(int(first), int(last or first) + 1))
     return match[1], tuple(ranges)
+
+
+def parse_quick_check(text: str) -> tuple[str, str, str] | None:
+    """Read a question, verdict and explanation from one Markdown callout."""
+    if not text.startswith("#### True or false?"):
+        return None
+    match = re.fullmatch(r"#### True or false\?\n\n(.+)\n\n\*\*(True|False)\.\*\* (.+)", text)
+    if not match:
+        raise ValueError(f"Incomplete true/false question: {text}")
+    return match.groups()
 
 
 def parse_markdown_blocks(markdown: str) -> list[Block]:
@@ -572,9 +607,11 @@ def build_tokensmith_markdown(chapters: list[ChapterDoc], title: str, subtitle: 
     out.append("")
     out.append(subtitle)
     out.append("")
-    out.extend([f'{BOOK["author"]}, {BOOK["affiliation"]}. {BOOK["edition"]}.', "", *CREDITS, ""])
+    out.extend([f'{BOOK["author"]}, {BOOK["affiliation"]}. {BOOK_VERSION}.', "", *CREDITS, ""])
     # Keep the terms with standalone copies without creating a searchable chapter.
     out.extend(["<!--", (ROOT / "LICENSE-CODE").read_text().strip(), "-->", ""])
+    if chapters and chapters[0].toc.number == 1:
+        out.extend(["## Prologue", "", prologue_text(), ""])
     out.append("## Contents")
     out.append("")
 
@@ -1109,7 +1146,9 @@ def block_to_flowables(block: Block, styles: dict[str, ParagraphStyle], doc_widt
             return [Paragraph(rl_inline(text), styles["small"])]
         return [Paragraph(rl_inline(text), styles["body"])]
     if block.kind == "code":
-        if block.lang in {"", "text", "ascii"}:
+        if block.lang.split(" ", 1)[0] in {"", "text", "ascii", "bplus", "layout", "slotted",
+                                           "replacement", "scheme", "hash", "buffer", "special",
+                                           "storage", "access", "columns", "lab"}:
             if __package__:
                 from .book_figures import diagram, pdf_diagram
             else:
@@ -1203,10 +1242,89 @@ def single_volume_blocks(chapter: ChapterDoc, included: set[int]) -> Iterable[Bl
             yield replace(block, text=f'{block.text} <a id="{headings[index]}"></a>')
         elif block.kind == "paragraph":
             yield replace(block, text=qualify(block.text))
-        elif block.kind in {"list", "quote", "table"}:
+        elif block.kind == "quote":
+            # The PDF reparses the callout text. The Markdown edition uses lines.
+            text = qualify(block.text)
+            yield replace(block, text=text, lines=text.splitlines())
+        elif block.kind in {"list", "table"}:
             yield replace(block, lines=[qualify(line) for line in block.lines])
         else:
             yield block
+
+
+def glossary_term(text: str) -> tuple[str, str]:
+    # A definition may be a sentence, e.g. "A **log sequence number (LSN)** identifies ...".
+    match = re.fullmatch(r"(?:(?:A|An|The) )?\*\*([^*]+)\*\*\s+(.+)", text)
+    if not match:
+        raise ValueError(f"Expected a bold glossary term: {text[:80]}")
+    name, definition = match.groups()
+    if not text.startswith("**"):
+        name = name[0].upper() + name[1:]
+        definition = definition[0].upper() + definition[1:]
+    return name.removesuffix("."), definition
+
+
+def glossary(chapters: list[ChapterDoc], *, web: bool = False) -> dict[str, dict[str, list[str]]]:
+    """Collect once per edition. Chapter-local links must resolve outside their original page."""
+    entries: dict[str, list[str]] = {}
+    slugs = {doc.toc.number: doc.toc.chapter_id for doc in chapters}
+
+    def destination(number: int, anchor: str) -> str:
+        if web:
+            return f"chapters/{slugs[number]}/index.html#{anchor}"
+        return "#" + anchor if re.match(r"ch\d+-", anchor) else f"#section-{number}-{anchor}"
+
+    for doc in chapters:
+        number = doc.toc.number
+        in_terms = False
+        for block in doc.blocks:
+            if block.kind == "heading" and block.level == 2:
+                in_terms = block.text == "Key Terms"
+            elif in_terms and block.kind == "paragraph":
+                name, definition = glossary_term(block.text)
+                target = destination(number, "term-" + slugify(name))
+                definition = re.sub(r"\]\(#([\w-]+)\)", lambda m: f"]({destination(number, m[1])})", definition)
+                entries.setdefault(name, []).append(f"{definition} [Ch. {number}]({target})")
+
+    # The hand-written index adds connections, not another copy of the chapter definitions.
+    links = re.compile(r"\]\(chapter(\d+)/chapter\.md#([\w-]+)\)")
+    for block in parse_markdown_blocks(strip_chapter_title(APPENDIX.read_text(encoding="utf-8"))):
+        if block.kind != "paragraph" or not block.text.startswith("**"):
+            continue
+        name, text = glossary_term(block.text)
+        if any(int(m[1]) not in slugs for m in links.finditer(text)):
+            continue  # Do not send readers of a partial export to chapters outside it.
+        text = links.sub(lambda m: f"]({destination(int(m[1]), m[2])})", text)
+        entries.setdefault(name, []).append(text)
+
+    for name in list(entries):
+        abbreviation = re.search(r"\(([A-Z0-9][A-Za-z0-9]+)\)$", name)
+        if abbreviation:
+            entries.setdefault(abbreviation[1], [f"See [{name}](#term-{slugify(name)})."])
+    groups: dict[str, dict[str, list[str]]] = {}
+    for name in sorted(entries, key=str.casefold):
+        initial = "0-9" if name[0].isdigit() else name[0].upper()
+        groups.setdefault(initial, {})[name] = entries[name]
+    return groups
+
+
+def appendix_flowables(chapters: list[ChapterDoc], styles: dict) -> Iterable[Any]:
+    groups = glossary(chapters)
+    yield PageBreak()
+    yield Paragraph('<a name="appendix"/>Appendix. Glossary and Index', styles["chapter"])
+    alphabet = " &nbsp; ".join(f'<link href="#letter-{letter}" color="#873912">{letter}</link>'
+                              for letter in groups)
+    yield Paragraph(alphabet, styles["body"])
+    for letter, entries in groups.items():
+        for i, (name, definitions) in enumerate(entries.items()):
+            parts = []
+            if not i:
+                parts.append(Paragraph(f'<a name="letter-{letter}"/>{letter}', styles["h2"]))
+            label = f'<a name="term-{slugify(name)}"/><b>{rl_text(name)}.</b> '
+            body = "<br/>".join(rl_inline(text, code_size=9.5).replace("Ch. ", "Ch.&#160;")
+                                for text in definitions)
+            parts.append(Paragraph(label + body, styles["body"]))
+            yield KeepTogether(parts)
 
 
 def build_pdf(chapters: list[ChapterDoc], pdf_path: Path, title: str, subtitle: str) -> None:
@@ -1233,14 +1351,16 @@ def build_pdf(chapters: list[ChapterDoc], pdf_path: Path, title: str, subtitle: 
     story.append(Spacer(1, 0.25 * inch))
     story.append(HRFlowable(width="45%", thickness=0.7, color=colors.HexColor("#8a3d17"), hAlign="CENTER"))
     story.append(Spacer(1, 0.25 * inch))
-    for field in ("author", "affiliation", "edition"):
-        story.append(Paragraph(rl_inline(BOOK[field]), styles["subtitle"]))
+    for line in (BOOK["author"], BOOK["affiliation"], BOOK_VERSION):
+        story.append(Paragraph(rl_inline(line), styles["subtitle"]))
     story.append(Spacer(1, 1.0 * inch))
     for credit in CREDITS:
         story.append(Paragraph(rl_inline(credit), styles["subtitle"]))
     story.append(PageBreak())
 
     story.append(Paragraph("Contents", styles["chapter"]))
+    if 1 in included:
+        story.append(Paragraph('<link href="#prologue">Prologue</link>', styles["toc_part"]))
     current_part = None
     for chapter in chapters:
         if chapter.toc.part != current_part:
@@ -1248,7 +1368,14 @@ def build_pdf(chapters: list[ChapterDoc], pdf_path: Path, title: str, subtitle: 
             story.append(Paragraph(rl_inline(current_part), styles["toc_part"]))
         label = rl_inline(f"Chapter {chapter.toc.number}. {chapter.toc.title}")
         story.append(Paragraph(f'<link href="#chapter-{chapter.toc.number}">{label}</link>', styles["toc"]))
+    story.append(Paragraph('<link href="#appendix">Appendix. Glossary and Index</link>', styles["toc_part"]))
     story.append(PageBreak())
+
+    if 1 in included:
+        story.append(Paragraph('<a name="prologue"/>Prologue', styles["chapter"]))
+        for block in parse_markdown_blocks(prologue_text()):
+            story.extend(block_to_flowables(block, styles, doc.width))
+        story.append(PageBreak())
 
     current_part = None
     for chapter_index, chapter in enumerate(chapters):
@@ -1266,6 +1393,8 @@ def build_pdf(chapters: list[ChapterDoc], pdf_path: Path, title: str, subtitle: 
         counters: dict[int, int] = {}
         group_start = None
         group_entries = False
+        in_terms = False
+        answers = []
         for index, block in enumerate(single_volume_blocks(chapter, included)):
             # Keep each short exercise or paper together with its questions.
             if block.kind == "heading" and block.level in (2, 3):
@@ -1273,13 +1402,32 @@ def build_pdf(chapters: list[ChapterDoc], pdf_path: Path, title: str, subtitle: 
                     story[group_start:] = [KeepTogether(story[group_start:])]
                     group_start = None
                 if block.level == 2:
+                    in_terms = chapter.blocks[index].text == "Key Terms"
                     group_entries = chapter.blocks[index].text in {"Exercises", "Recommended Papers"}
+                    if answers and chapter.blocks[index].text == "Recommended Papers":
+                        heading = Paragraph("Answers to the in-text questions", styles["h3"])
+                        story.append(KeepTogether([heading, *answers]))
+                        answers = []
                 elif group_entries:
                     # Include the section title in the first entry. A separate
                     # keepWithNext heading can be stranded by KeepTogether.
                     first = index > 0 and chapter.blocks[index - 1].level == 2
                     group_start = len(story) - int(first)
             export_block = block
+            if block.kind == "quote" and (check := parse_quick_check(block.text)):
+                statement, verdict, explanation = check
+                label = f"{chapter.toc.number}.{len(answers) + 1}"
+                target = f"check-{chapter.toc.number}-{len(answers) + 1}"
+                question = (f'#### True or false? {label} <a id="{target}"></a>\n\n'
+                            f'{statement} [Answer](#{target}-answer)')
+                export_block = replace(block, text=question, lines=question.splitlines())
+                answer = (f'[{label}](#{target}) **{verdict}.** {explanation} '
+                          f'<a id="{target}-answer"></a>')
+                answers.append(Paragraph(rl_inline(answer), styles["body"]))
+            if in_terms and block.kind == "paragraph":
+                name, _ = glossary_term(block.text)
+                anchor = f"section-{chapter.toc.number}-term-{slugify(name)}"
+                export_block = replace(block, text=f'{block.text} <a id="{anchor}"></a>')
             if block.kind == "heading":
                 heading = normalize_heading_for_export(chapter.toc.number, block.text, block.level, counters)
                 export_block = Block(kind="heading", level=block.level, text=heading)
@@ -1303,6 +1451,7 @@ def build_pdf(chapters: list[ChapterDoc], pdf_path: Path, title: str, subtitle: 
         if group_start is not None:
             story[group_start:] = [KeepTogether(story[group_start:])]
 
+    story.extend(appendix_flowables(chapters, styles))
     story.extend([
         PageBreak(), Paragraph("Code license", styles["chapter"]),
         Preformatted((ROOT / "LICENSE-CODE").read_text(),
@@ -1344,7 +1493,8 @@ def write_manifest(
         "title": title,
         "subtitle": subtitle,
         "author": BOOK["author"],
-        "edition": BOOK["edition"],
+        "version": BOOK["version"],
+        "version_date": BOOK["version_date"],
         "marker_version": MARKER_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "outputs": {

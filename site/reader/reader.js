@@ -5,9 +5,33 @@ const toggle = $("#toggle");
 const rail = $("#rail");
 const search = $("#search");
 const contents = $("#contents");
+const appendix = $("#appendix");
 const outline = $("#outline");
 const chapterLink = $('.toc-chapter[aria-current="page"]');
 let current;
+
+$$(".quick-check").forEach(check => {
+  const choices = check.querySelector(".check-choices");
+  const details = check.querySelector("details");
+  const answer = details.querySelector("p");
+  const result = document.createElement("div");
+  result.setAttribute("role", "status");
+  details.replaceWith(result);
+  choices.hidden = false;
+  for (const button of choices.children) {
+    button.addEventListener("click", () => {
+      for (const option of choices.children) {
+        option.setAttribute("aria-pressed", String(option === button));
+      }
+      const correct = button.dataset.choice === check.dataset.answer;
+      const feedback = answer.cloneNode(true);
+      feedback.querySelector("strong").textContent = correct
+        ? "Correct."
+        : "The answer is " + check.dataset.answer + ".";
+      result.replaceChildren(feedback);
+    });
+  }
+});
 
 const contribution = $("#contribute");
 if (location.protocol === "https:") {
@@ -22,7 +46,7 @@ if (location.protocol === "file:" && contribution.hasAttribute("data-local")) {
   preview.className = "local-preview";
   preview.setAttribute("role", "status");
   const source = document.createElement("a");
-  source.href = (contents ? "../../" : "../../../../") + contribution.dataset.source;
+  source.href = ($("#chapter") ? "../../../../" : "../../") + contribution.dataset.source;
   source.textContent = contribution.dataset.source;
   source.target = "_blank";
   source.rel = "noopener";
@@ -228,7 +252,7 @@ window.addEventListener("pageshow", event => {
   }
 });
 
-const blocks = contents ? $$(".book-part a")
+const blocks = appendix ? $$(".term") : contents ? $$(".book-part a")
   : $$(".chapter-intro p, .chapter-section > :is(h2,h3,h4,p), .chapter-section li, figure, .chapter-section aside p, .chapter-section tr");
 const results = $("#matches nav");
 function find() {
@@ -242,7 +266,12 @@ function find() {
     return;
   }
   $("#matches").scrollTop = 0;
-  for (const block of blocks) {
+  function rank(term) {
+    const name = term.querySelector("h3").textContent.toLowerCase();
+    return name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
+  }
+  const candidates = appendix ? [...blocks].sort((a, b) => rank(a) - rank(b)) : blocks;
+  for (const block of candidates) {
     // Closed outlines are searchable too. Keep the number separate from the title.
     const source = contents && block.children.length
       ? Array.from(block.children, child => child.textContent).join(" ") : block.innerText;
@@ -255,7 +284,7 @@ function find() {
     hit.textContent = text.slice(start, start + query.length);
     link.append((start > 36 ? "..." : "") + text.slice(Math.max(0, start - 36), start),
                 hit, text.slice(start + query.length, start + query.length + 62));
-    if (!contents) link.onclick = event => {
+    if (!contents && !appendix) link.onclick = event => {
       event.preventDefault();
       if (narrow.matches) setRail(false);
       block.scrollIntoView({block: "center"});

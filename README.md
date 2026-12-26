@@ -2,17 +2,21 @@
 
 # BuzzBook: Database Systems Through Implementation
 
-**Joy Arulraj** · Georgia Institute of Technology · First edition
+**Joy Arulraj** · Georgia Institute of Technology · Version 1.0.0 (2026-12-26)
 
 BuzzDB starts with a C++ program that adds up seven sales. Why put those records on pages? What happens when two transactions update the same page? Which changes survive a crash? BuzzBook follows those questions through the source of [BuzzDB](https://github.com/jarulraj/buzzdb), a teaching database that grows one implementation at a time.
 
-[Start with Chapter 1](chapters/chapter01/chapter.md) · [Build the reader and PDF](#build-the-book) · [Contribute](CONTRIBUTING.md)
+[Prologue](chapters/prologue.md) · [Start with Chapter 1](chapters/chapter01/chapter.md) · [Chapter explorers](#chapter-explorers) · [Build the reader and PDF](#build-the-book) · [Contribute](CONTRIBUTING.md)
+
+In [Chapter 9](chapters/chapter09/chapter.md), the search for 60 visits just three nodes. The reader shows the path through the B+ tree and the line of C++ that chooses the next child.
+
+![Chapter 9 in the web reader. The highlighted path goes from the root through the node with separators 25 and 50 to the leaf containing 50 and 60.](docs/screenshots/bplus-tree-lookup.png)
 
 ## Contents
 
 ### Part I: Foundations
 
-1. [What a Database System Does](chapters/chapter01/chapter.md)
+1. [Why do we need a Database System?](chapters/chapter01/chapter.md)
 2. [Data Models and Physical Representation](chapters/chapter02/chapter.md)
 
 ### Part II: Storage Management
@@ -62,6 +66,10 @@ BuzzDB starts with a C++ program that adds up seven sales. Why put those records
 30. [Cascades Optimizer](chapters/chapter30/chapter.md)
 31. [Adaptive Query Processing and UDF-Aware Optimization](chapters/chapter31/chapter.md)
 
+### Appendix: Glossary and Index
+
+The web reader and PDF combine each chapter's Key Terms with the [additional entries and cross-references](chapters/appendix.md). Edit a definition in its chapter. The search export keeps definitions there, without duplicating them in the index.
+
 ## Build the book
 
 Use a full Git checkout for page history, Python 3.12 and an isolated environment. From the repository root on macOS or Linux:
@@ -80,11 +88,35 @@ Open `site/public/index.html` directly in a browser. The reader, diagrams and do
 | Edition | Local file |
 | --- | --- |
 | Web reader | `site/public/index.html` |
+| Prologue | `site/public/prologue.html` |
+| Glossary and Index | `site/public/appendix.html` |
 | PDF with linked contents | `output/pdf/buzzbook.pdf` |
 | Markdown with section-aware search markers | `output/tokensmith/buzzbook.tokensmith.md` |
 | Chapter list, source hashes, download hashes and chunk counts | `output/tokensmith/buzzbook.manifest.json` |
 
 The reader's downloads are copies of the same exports. For semantic search, use the marked Markdown rather than extracting text from the PDF. Treat marker IDs as local to that edition and record the manifest with the index.
+
+## Chapter explorers
+
+Each chapter has an interactive example in the [web reader](#build-the-book). **Open in explorer** restores the inputs and the step shown in a figure. Change an input, step through the execution and compare it with the annotated BuzzDB listing.
+
+In [Chapter 6](chapters/chapter06/chapter.md), three buffer managers receive the same requests and have room for five pages apiece. Just before request 22, only 2Q still has page 2. Go back to step 12 to see which page each policy evicted.
+
+![Buffer replacement at step 22. LRU and FIFO must reload page 2, while 2Q finds it in the hot queue.](docs/screenshots/buffer-replacement.png)
+
+### Testing the simulators
+
+Run the same tests as GitHub Actions with Node.js 24. No package installation or book build is required.
+
+```sh
+node --test tests/*.test.cjs
+```
+
+The portable tests compare the simulators with the book's examples, figures and exercise answers. Additional tests compare them with C++ implementations. Each native comparison is skipped unless its reference is available:
+
+- `BUZZDB_ROOT`: a local BuzzDB Git checkout containing the [pinned revisions](chapters/buzzdb_revisions.json).
+- `QUIZ_ORACLES`: the directory containing the C++ quiz oracles.
+- `BUZZDB_BUFFER_ORACLE`: the compiled buffer comparison program.
 
 ## Sources and corrections
 
@@ -92,6 +124,6 @@ The [chapter files](chapters/) are the source for every edition. [The contents](
 
 ## Citation and reuse
 
-Joy Arulraj. *BuzzBook: Database Systems Through Implementation*. First edition. Cite the chapter and revision where relevant. See [CITATION.cff](CITATION.cff).
+Joy Arulraj. *BuzzBook: Database Systems Through Implementation*. Version 1.0.0 (2026-12-26). Cite the chapter and revision where relevant. See [CITATION.cff](CITATION.cff).
 
 Original text and illustrations: [CC BY 4.0](LICENSE). Software and code examples: [Apache 2.0](LICENSE-CODE). See [credits and exceptions](NOTICE) and the [icon licenses](site/reader/LUCIDE-LICENSE.txt).

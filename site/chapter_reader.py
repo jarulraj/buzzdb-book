@@ -27,6 +27,89 @@ def icon(name):
     return f'<svg class="icon" aria-hidden="true"><use href="#i-{name}"/></svg>'
 
 
+LABS = {
+    "optimization": {
+        "ch27-queryoptimizer-estimateequalityf-5252-5284": "Cardinality explorer",
+        "ch28-queryoptimizer-chooseselingerlef-5565-5636": "Join order explorer",
+        "ch29-rangetablescancost-rangeindexsca-5125-5133": "Access cost explorer",
+        "ch30-memo-memogroup-memoexpression-4416-4454": "Memo explorer",
+        "ch31-bloomfilter-4595-4624": "Runtime filter explorer",
+    },
+    "concurrency": {
+        "ch21-lockmanager-compatible-2963-2965": "Lock explorer",
+        "ch22-directedgraph-2908-2964": "Deadlock explorer",
+        "ch23-twophaselockingpolicy-4250-4298": "Isolation explorer",
+        "ch24-timestamporderingpolicy-4524-4587": "Validation explorer",
+        "ch25-versionmanager-visibletupleforke-4260-4283": "Version explorer",
+    },
+    "recovery": {
+        "ch16-checkbookinginvariant-2080-2129": "Transaction explorer",
+        "ch17-recoverymanager-commit-789-810": "Shadow page explorer",
+        "ch18-buffermanager-forcelogbeforepage-1061-1093": "Write-ahead log explorer",
+        "ch19-recoverymanager-redopass-1615-1662": "Restart explorer",
+        "ch20-recoverymanager-checkpoint-1589-1629": "Checkpoint explorer",
+    },
+    "execution": {
+        "ch11-scanoperator-642-695": "Iterator explorer",
+        "ch12-complexpredicate-820-856": "Predicate explorer",
+        "ch13-hashaggregationoperator-open-986-1031": "Aggregation explorer",
+        "ch14-executequery-1206-1270": "Query plan explorer",
+        "ch26-sortmergejoinoperator-3274-3330": "Join explorer",
+    },
+    "foundations": {
+        "ch1-buzzdb-18-44": "Sales explorer",
+        "ch2-page-147-171": "Tuple explorer",
+    },
+}
+SIMULATORS = {
+    **{anchor: ("chapter-explorer", title, group, anchor.split("-")[0])
+       for group, models in LABS.items() for anchor, title in models.items()},
+    "ch3-storagemanager-load-storagemanag-332-354": ("storage-explorer", "Page I/O explorer"),
+    "ch4-slottedpage-166-186": ("slotted-page-editor", "Slotted page editor"),
+    "ch5-buffermanager-getpage-396-416": ("buffer-explorer", "Buffer pool explorer"),
+    "ch6-main-671-701": ("replacement-simulator", "Replacement simulator"),
+    "ch7-hashindex-488-515": ("access-explorer", "Access path explorer"),
+    "ch8-hashindex-insertorupdate-515-536": ("hash-explorer", "Hash table explorer"),
+    "ch9-bplustree-getvalue-602-619": ("bplus-tree-explorer", "B+ tree explorer"),
+    "ch10-rtree-windowquery-rtree-knearest-110-147": ("index-explorer", "Index explorer"),
+    "ch15-querycolumnarstorage-177-206": ("columns-explorer", "Column store explorer"),
+}
+
+
+def simulator(sid, title, group="", chapter="", *, number):
+    icons = (ASSETS / "simulator-icons.svg").read_text(encoding="utf-8")
+    scripts = ["practice", "practice-reader"]
+    if number != 9:
+        topic = ("storage" if number < 9 else "execution" if number <= 15
+                 else "transactions" if number <= 25 else "plans")
+        scripts.extend(["replay", f"replay-{topic}"])
+    if number not in {6, 9, 19}:
+        scripts.extend(["decisions", "activities"])
+    if number == 7:
+        scripts.append("traces")  # The monthly report also runs the v015 buffer model.
+    assets = '<link rel="stylesheet" href="../../static/practice.css">'
+    if number != 9:
+        assets += '<link rel="stylesheet" href="../../static/replay.css">'
+    assets += "".join(
+        f'<script defer src="../../static/{name}.js"></script>' for name in scripts
+    )
+    if sid == "replacement-simulator":
+        template = (ASSETS / "replacement.html").read_text(encoding="utf-8")
+        data = (ASSETS / "replacement-oracle.json").read_text(encoding="utf-8")
+        return icons + assets + template.replace("ORACLE_DATA", data.replace("<", "\\u003c"))
+    template = Template((ASSETS / "structures.html").read_text(encoding="utf-8"))
+    experiment = sid in {"columns-explorer", "access-explorer", "storage-explorer", "chapter-explorer"}
+    trace = experiment or sid in {"buffer-explorer", "hash-explorer", "index-explorer"}
+    extensions = ["rtree", "rtree-reader"] if sid == "index-explorer" else ([group] if group else [])
+    controls = (ASSETS / ("trace.html" if trace else f"{sid}.html")).read_text(encoding="utf-8")
+    return icons + assets + template.substitute(
+        sid=sid, title=title, controls=controls, chapter=chapter, number=number,
+        extension="".join(f'<script defer src="../../static/{name}.js"></script>' for name in extensions),
+        model="experiments" if experiment else "traces" if trace else "structures",
+        reader="trace" if trace else "structure",
+        symbol="Database" if sid in {"slotted-page-editor", "buffer-explorer", "storage-explorer", "columns-explorer"} else "Network")
+
+
 def highlight(lines, language):
     from pygments.lexers import get_lexer_by_name
     from pygments.token import Comment, Keyword, Name, Number, String
@@ -51,7 +134,7 @@ def highlight(lines, language):
 def listing(lines, language, focus, focus_label, caption, note, source_url):
     drawing = diagram(lines, language)
     if drawing is not None:
-        return web_diagram(drawing, lines)
+        return web_diagram(drawing, lines, language)
     label = {"cpp": "C++", "sql": "SQL"}.get(language, "")
     anchor = ""
     side = ""
@@ -144,7 +227,7 @@ def contribution_footer(source, label, web_path):
     ]
     if revision:
         sha, day = revision
-        stamp = (f'Last updated <time datetime="{day}">{day:%b} {day.day}, {day.year}</time>'
+        stamp = (f'Last updated <time datetime="{day}">{day}</time>'
                  f'<span class="revision" title="{sha}">{icon("GitCommitHorizontal")}'
                  f'Revision <code>{sha[:7]}</code></span>')
     else:
@@ -188,10 +271,14 @@ def outline_group(link, children, target, label, opened, branch="subsections"):
     )
 
 
-def book_outline(entries, current=None, sections=()):
-    index = "../../index.html" if current else ""
+def book_outline(entries, current=None, sections=(), *, page="contents"):
+    index = "../../index.html" if current else "index.html" if page != "contents" else ""
     base = "../" if current else "chapters/"
+    root = "../../" if current else ""
     parts = []
+    for slug, label in (("prologue", "Prologue"), ("appendix", "Glossary and Index")):
+        target = 'href="#top" aria-current="page"' if not current and page == slug else f'href="{root}{slug}.html"'
+        parts.append(f'<a class="appendix-link" {target}>{label}</a>')
     for (anchor, part), items in groupby(entries, key=lambda e: (e["part_id"], e["part"])):
         title = html.escape(part)
         link = f'<a href="{index}#{anchor}">{title}</a>'
@@ -220,7 +307,7 @@ def page(chapter, entries, inline_md):
     groups = []
     for item in chapter.toc:
         title = inline_md(item.title, chapter.source_commit)
-        number = item.number
+        number = item.number or icon("Play")
         link = (f'<a href="#{item.sid}" class="level-{item.level}">'
                 f'<span>{number}</span><span>{title}</span></a>')
         if item.level == 2:
@@ -246,13 +333,19 @@ def page(chapter, entries, inline_md):
         breadcrumbs=(f'<a href="../../index.html">Contents</a>{icon("ChevronRight")}'
                      f'<a class="part-link" href="{up}"><span>{part}</span></a>{icon("ChevronRight")}'
                      f'<a href="#top" aria-current="page">Chapter {number}</a>'),
-        actions=(section_nav + chapter_link(previous, "previous")
+        actions=(section_nav + (chapter_link(previous, "previous") if previous else
+                 '<a class="previous" href="../../prologue.html" aria-label="Prologue" title="Prologue">'
+                 '@icon(ArrowRight)</a>')
                  + f'<a class="up" href="{up}" title="Up to {part}" aria-label="Up to {part}">{icon("ArrowUp")}</a>'
-                 + chapter_link(following, "next")),
+                 + (chapter_link(following, "next") if following else
+                    '<a class="next" href="../../appendix.html" aria-label="Appendix" title="Glossary and Index">'
+                    '@icon(ArrowRight)</a>')),
         search="Search this chapter", sections=book_outline(entries, chapter.chapter_id, sections),
         body=chapter.body_html,
         art_key=html.escape(entry["chapter_key"]), art_alt=html.escape(ILLUSTRATIONS[entry["chapter_key"]]),
         contribution=contribution_footer(chapter.source_path, f"Chapter {number}: {chapter.title}",
                                          f"chapters/{chapter.slug}/index.html"),
-        footer=chapter_link(following, "next", footer=True) or '<a href="../../index.html">Contents</a>',
+        footer=chapter_link(following, "next", footer=True) or (
+            '<a class="next" href="../../appendix.html"><small>Appendix @icon(ArrowRight)</small>Glossary and Index</a>'
+        ),
     )

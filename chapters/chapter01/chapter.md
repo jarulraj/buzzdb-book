@@ -1,16 +1,52 @@
-# Chapter 1: What a Database System Does
+# Chapter 1: Why do we need a Database System?
 
-BuzzDB begins as a short C++ program that adds up sales. Even a report this small gives us a reason to separate the data from the program that uses it.
+In this chapter we shall consider why a programmer who can read and write files should want a database system. Let us begin with a case in which a file will do.
 
-## Introduction: The Problem with Plain Files
+At closing time a store wants the day's sales totaled by product. The cashier supplies a file giving the product number and the amount of each sale. We read the file once, adding each amount to the total for the appropriate product. When we come to the end of the file, we print the totals. This completes the job.
 
-On the first day of business, our store made seven sales. Two were for product 1, one for product 2, three for product 3, and one for product 4. We'd like a report with one line per product showing how much it earned.
+> #### What changed in BuzzDB?
+>
+> In [v001](#ch1-main-43-57) the programmer supplies the sales by writing calls to `insert`. In [v002](#ch1-main-45-63) a file supplies the arguments. The report is the same. In [v003](#ch1-main-46-74) we also learn how long the program took, a quantity rather different from the time taken to add the sales.
 
-Here's the entire sales department at work inside `main`.
+## Shared Files
+
+Now suppose two clerks correct different sales. Each reads the file, makes one correction, and writes back the corrected file. If both read the original, the clerk who writes last undoes the other's correction. The clerks need not even be working on the same product.
+
+Here is an example. The amounts for products 2 and 4 were entered as 50 and 500. Alice changes 50 to 60. Bob changes 500 to 450. We show only the two entries in question.
+
+| Operation | Alice's copy | Bob's copy | File |
+| :--- | :--- | :--- | :--- |
+| Both read the file | 50, 500 | 50, 500 | 50, 500 |
+| Alice corrects her copy | 60, 500 | 50, 500 | 50, 500 |
+| Bob corrects his copy | 60, 500 | 50, 450 | 50, 500 |
+| Alice replaces the file | 60, 500 | 50, 450 | 60, 500 |
+| Bob replaces the file | 60, 500 | 50, 450 | 50, 450 |
+
+Alice and Bob intended to leave 60 and 450 in the file. They left 50 and 450. Alice's correction is a **lost update**.
+
+It might be proposed that we allow only one clerk at a time to write the file. This is precisely what happened in the example.
+
+Bob's difficulty is that he has an obsolete copy by the time he starts to write. One remedy is to acquire an exclusive lock before reading the file and keep it until the replacement is complete. Whichever clerk comes second will then work on a copy that already includes the first correction.
+
+This will do, provided every program that replaces the file observes the same rule. Who will see to it that the next program observes the rule?
+
+A **database management system** (DBMS) is software that manages a collection of data on behalf of application programs. The collection itself is the **database**. The DBMS can enforce the locking rule for all the applications. Better still, it can let a clerk specify which sale to correct and leave the business of replacing the file to the system.
+
+> #### True or false?
+>
+> Both clerks read the original file. If only one clerk at a time is allowed to write, the two corrections to different records must both survive.
+>
+> **False.** The writes in the example took place one at a time. Bob wrote an old value for the record Alice had corrected. Protecting just the writes was insufficient.
+
+### The Sales File
+
+We shall use a small C++ program called BuzzDB to examine which parts of the work can be taken out of the application. The first three versions all produce the same report. None of them yet does anything about the two clerks.
+
+Here are the seven sales before either clerk made a correction. In the first program they appear as arguments to `insert`. We use whole numbers for amounts and assume throughout that the sums fit in an `int`.
 
 #### `main` in `01-buzzdb.cpp:43-57` <a id="ch1-main-43-57"></a>
 
-The two arguments to `insert` are the product number and the amount of the sale. Product 1 should bring in 300.
+The first argument identifies a product. Lines 49 and 50 record two sales of the same product for the same amount.
 
 ```cpp {46-52}
 43	int main() {
@@ -30,15 +66,25 @@ The two arguments to `insert` are the product number and the amount of the sale.
 57	}
 ```
 
-The report has one peculiar requirement. To enter the eighth sale, the cashier needs a C++ compiler.
+The totals for products 1 through 4 are 300, 50, 500 and 500, respectively. The report gives the same answer for three sales of product 3 as for one sale of product 4. From the report alone we cannot tell which product sold more often.
 
-We can spare the cashier some trouble by putting the sales in a text file, one pair of numbers per line. The file will still be there when the program finishes, and tomorrow we can run the same program on a different day's sales. That's a modest but useful form of **persistence**.
+The chief objection to this arrangement is that the eighth sale requires a C++ compiler.
 
-In the second version of BuzzDB, the seven calls to `insert` have given way to a loop over `output.txt`.
+The second version reads the sales from a file. In spite of its name, `output.txt` is the input to BuzzDB. Here is the entire file for the seven sales.
+
+```text
+1 100
+1 200
+2 50
+3 200
+3 200
+3 100
+4 500
+```
 
 #### `main` in `02-buzzdb.cpp:45-63` <a id="ch1-main-45-63"></a>
 
-In v002, `main` reads a pair of integers from `output.txt` and calls `db.insert` once for each pair. The loop stays the same whether we have seven sales or seven million.
+Line 56 attempts to read two integers. A successful read supplies the arguments to the same `insert` used in the first version.
 
 ```cpp {55-58}
 45	int main() {
@@ -62,154 +108,63 @@ In v002, `main` reads a pair of integers from `output.txt` and calls `db.insert`
 63	}
 ```
 
-This is a significant improvement. Now, the same compiled program can analyze any number of different datasets. We just need to provide a different `output.txt` file. We can share the data file with colleagues, back it up, or generate it with a different tool. We have successfully decoupled our logic from our data. This seems like a complete solution. But as we will see, this simple, intuitive step of moving data into a plain file opens a Pandora's box of difficult new problems. The application has solved the persistence problem only to inherit a host of new, complex responsibilities that have little to do with its original goal of analyzing sales data.
+Append `4 75` on a new line and run the program again. The last total is now 575. Neither `insert` nor `selectGroupBySum` had to be changed. In fact, the definitions of both functions are identical in the two versions.
 
-### From a Program's Memory to a File
+On each run the program constructs a new `BuzzDB` object. The object lasts until `main` returns. The file persists, so we can reconstruct the object tomorrow. The distinction is easy to test: an extra call to `db.insert(4, 75)` after the loop changes the report for this run. It makes no change to the file.
 
-Let's look more closely at the transition from BuzzDB v001 to v002. The first version is a hermetically sealed unit. The data's lifecycle is tied completely to a single run of the `main` function. When the program starts, the `BuzzDB` object `db` is created. A series of `insert` calls populate it with data that exists only in the computer's RAM. The `selectGroupBySum` function runs, prints its output, and then the `main` function returns. At that moment, the `db` object is destroyed, and all the data it held is gone forever.
+### Errors in the Input
 
-The key takeaway is that the program and the data are one and the same. To change the data is to change the program.
+We have described the file as containing one sale per line. The program accepts a different convention.
 
-BuzzDB v002 breaks this seal. The line `std::ifstream inputFile("output.txt");` is the critical change. The program now has a dependency on an external resource managed by the operating system. It reaches out, opens a named file, and begins reading. The `while (inputFile >> field1 >> field2)` loop is a simple parser. It assumes that the file contains pairs of integers separated by whitespace. For each pair it successfully reads, it calls `db.insert(field1, field2)`, populating the in-memory `db` object just as the first version did.
+The expression `inputFile >> field1 >> field2` skips white space before each integer. A newline counts as white space. If the amount is omitted from the second line, the program takes the product number on the third line for the missing amount. Its first three pairs are now `(1, 100)`, `(1, 2)` and `(50, 3)`. Our store has acquired a product numbered 50.
 
-The logic inside the `BuzzDB` class itself hasn't changed at all. The `insert` and `selectGroupBySum` methods are identical. The only difference is the *source* of the data. This is a powerful idea. We've created a clean separation of concerns: the `BuzzDB` class is responsible for data structures and algorithms for analysis, while the `main` function is responsible for I/O—getting the data from the outside world into the `BuzzDB` object.
-
-This change makes the tool vastly more flexible. We can now prepare our sales data in a simple text file:
+An error in a single digit can have a different effect. Restore the original file and replace the second line with `1 20O`, where the last character is the letter O. The program reads 1 and 20, leaving the O in the stream. The next attempt to read a product number fails. Here is the entire report:
 
 ```text
-# output.txt
-1 100
-1 200
-2 50
-3 200
-3 200
-3 100
-4 500
+key: 1, sum: 120
 ```
 
-We can run our analysis program, and it will correctly load this data and produce a result. If we get a new batch of sales, we can simply replace the contents of `output.txt` and run the exact same program again to get an updated analysis.
+Line 50 of [the file reader](#ch1-main-45-63) checks that the file opened. It did. The loop ends on a failed conversion just as it does at the end of a good file. Line 60 prints the sums in either case.
 
-This file-based approach is common. Many command-line tools, scripts, and simple applications work this way. Configuration files, logs, and data files like CSVs (Comma-Separated Values) are fixtures of modern computing. For single-user, single-task scenarios, this can be a perfectly adequate solution.
+If a line is supposed to describe one sale, a reasonable reader will take a whole line, require two integers and no further nonblank characters, and identify the offending line if the test fails. A daily report based on a prefix of the file ought at least to say so.
 
-However, the moment the context gets more complicated, this simple approach begins to break down in subtle and catastrophic ways. What happens when the data is not just for one person's analysis, but is a shared, central resource for a team or a company? What happens when multiple programs—or multiple copies of the same program—need to read and *write* to the same file at the same time? The application developer, who just wanted to analyze some data, is now faced with the daunting task of defending their simple text file from chaos.
+This still leaves the question of whether product 50 exists. No examination of the spelling of `50` can answer it. For that we need a list of products and a rule that a sale must refer to one of them. Such a rule is an **integrity constraint**.
 
-### What Could Go Wrong?
+### Rules for Updating the Database
 
-By moving data into a shared file like `output.txt`, we've made the file a shared resource. And when multiple independent processes try to access a shared resource without coordination, things inevitably go wrong. Let's imagine our simple sales analysis tool becomes popular within our small company. Two employees, Alice and Bob, both need to use it. The `output.txt` file is placed on a shared network drive so they can both access the latest sales data.
+Suppose we arrange for the cash register, the returns desk and the inventory program to use the same operations on the sales data.
 
-Suddenly, a host of potential disasters appear.
-
-**Concurrency and Data Corruption**
-
-What happens if Alice runs the program to generate a sales report at the exact same moment Bob's data-entry script is running to add a new sale to `output.txt`?
-
-Let's say a single record in our file is a line of text like `4 500\n`. Writing this line to the file is not an instantaneous, atomic event. The operating system may write it in smaller chunks. It might first write `4 `, then get interrupted to give Bob's process some CPU time, and only later resume to write `500\n`.
-
-Now, imagine Alice's analysis program is reading the file at that exact moment. It might read the `4 ` from the partially written line, but before it can read the next number, Bob's script runs and writes a completely new line, say `5 150\n`. When Alice's program resumes, it might see the `5` from Bob's line. Her program would then try to process a nonsensical record of `4 5`, leading to incorrect results or a crash. This is a classic **race condition**, where the outcome of an operation depends on the unpredictable timing of concurrent events.
-
-The situation is even worse if both processes are trying to write. Imagine a "lost update" scenario. Let's say our program has a feature to update a record.
-1.  Alice's program reads the entire `output.txt` file into memory.
-2.  Bob's program also reads the entire `output.txt` file into memory.
-3.  Alice's program updates the record for product `3` in its memory and writes the *entire file* back to disk.
-4.  A moment later, Bob's program, which is still working with the *original* data it read in step 2, updates the record for product `4` in its memory and writes the entire file back to disk.
-
-Bob's write operation has just completely overwritten Alice's change. Alice's update is lost forever, and she has no idea it happened.
-
-**Data Integrity and Consistency**
-
-The file-based approach also forces every application to be its own gatekeeper for data quality. Suppose a user types `1 20O` into `output.txt`, with the letter 'O' in place of the last zero. What does BuzzDB v002 insert? The rather plausible-looking pair `(1, 20)`. Integer extraction stops at the `O`, leaving it in the stream. The *next* attempt to read `field1` fails, and the loop quietly ends. We've managed to get one sale wrong and lose the rest of the day's sales in a single keystroke.
-
-To make the program robust, the developer must add defensive code to validate every single piece of data read from the file.
-- Is the line in the correct format?
-- Does it contain the right number of fields?
-- Are the fields of the correct type (e.g., integers, not strings)?
-
-Furthermore, applications often have business rules, or **integrity constraints**, that the data must follow. For example, the first number might be a Product ID that must correspond to an actual product in our inventory. The second number might be a quantity sold, which cannot be negative.
-
-A plain text file has no way to enforce these rules. The rules only exist in the minds of the developers. Every single program that interacts with `output.txt` must re-implement the same validation logic. If a developer on a new project forgets to check for negative quantities and their program writes `-50` to the file, they have now corrupted the data for every other program that uses it. The data is no longer a reliable source of truth.
-
-**Crash Recovery**
-
-Programs crash. Power outages happen. What happens if our application is in the middle of writing a new, updated version of `output.txt` and the server it's running on loses power? It's very likely that the file on disk will be left in a corrupted, half-written state. The original version is gone, and the new version is incomplete. The next time any program tries to read it, it will fail. There is no simple way to ensure that a multi-step update to a file is **atomic**—that it either completes entirely or has no effect at all.
-
-This collection of problems—uncontrolled concurrency, lack of integrity enforcement, and vulnerability to crashes—demonstrates that a raw file on disk is a fragile foundation for reliable data management. The simple act of sharing a file creates a complex coordination problem. We can visualize the chaos like this:
-
-```
-   Application A        Application B        Application C
- (Sales Reporting)    (Data Entry Script)   (Inventory Check)
-         \                   |                   /
-          \                  |                  /
-           \                 |                 /
-            v                v                v
-          +---------------------------------------+
-          |              output.txt               |
-          +---------------------------------------+
-              ^                               ^
-              |                               |
-      Race Conditions!                 Lost Updates!
-      Inconsistent Reads!              Corrupted Writes!
+```scheme route
+Three programs | One DBMS | Shared data
+Sales, returns, stock | Checks and updates | Products and sales
 ```
 
-Each application directly manipulates the shared file, leading to a tangle of uncoordinated interactions. The solution is not to make each application smarter and more defensive. That would lead to a massive duplication of complex, error-prone logic. The solution is to introduce a new component, a trustworthy intermediary that stands between the applications and the data.
+The returns program decides whether a customer is entitled to a refund. The DBMS can check that the product exists, whether the entry came from the returns desk or the cash register.
+
+There is a further advantage to checking the rule where updates are made. Suppose the register looks up the product, finds it, and then records the sale. In the interval another program might delete the product. Even a correct answer to the lookup is insufficient. The check and the changes that might invalidate it have to be coordinated.
+
+The diagram says nothing about how many processes are running. The DBMS may be a server to which applications send requests. It may also be a library linked into each application, with the copies using a common protocol for access to the files. In either case, a program allowed to replace a file behind the DBMS's back can defeat the scheme.
+
+The first three versions of BuzzDB use a C++ class to separate the report from the management of the sales. We can test the adequacy of this arrangement by trying to correct a sale.
 
 > #### Check Your Understanding
 >
-> Imagine the `output.txt` file used by BuzzDB v002 is placed on a shared network drive for a small company. List and describe three distinct data-corruption scenarios that could occur if two employees run a program that both reads from and writes to this file at nearly the same time.
+> 1. In the example of the two clerks, suppose only the final replacement of the file is atomic. Can Alice's correction still be lost? Give an order of events.
+> 2. Suppose the input reader checks that each line contains exactly two integers. Which of the errors above can it now detect? What information does it still lack?
 
-### The Database as a System
+## Records, Tables, and Indexes
 
-The problems of concurrency, integrity, and recovery are not unique to our sales data scenario; they are fundamental challenges in almost any situation involving shared, persistent data. Solving them correctly is incredibly difficult. For decades, computer scientists and engineers have worked to build a comprehensive solution, and the result of that work is the **Database Management System (DBMS)**.
+A programmer looking for a sale of product 3 might try `db.table[3]`. On our seven sales the experiment succeeds. Unfortunately, `db.table[4]` also gives a sale of product 3.
 
-A DBMS is not just a library for reading and writing files, nor is it a specific file format. It is a **system**: a dedicated, long-running server process whose sole purpose is to manage data on behalf of other applications.
+A position in the table and a product number are both integers. The first tells us where a row is; the second is a fact recorded in the row. For the report we want all the amounts belonging to a given product. BuzzDB manages to supply them without finding their positions at all.
 
-This architectural shift is the key. Instead of applications opening and manipulating data files directly, they communicate with the DBMS, typically over a network connection. They send requests, such as "insert this new record" or "retrieve all sales for product 4," and the DBMS handles the request. The applications themselves are never allowed to touch the underlying files where the data is stored. The DBMS becomes the exclusive, authoritative guardian of the data.
+### The Schema of a Sale
 
-This architecture neatly solves the problems we identified:
-
-*   **Concurrency Control:** Since all requests must go through the DBMS, it can act as a traffic cop. It can intelligently schedule and interleave operations from multiple applications to prevent race conditions and lost updates. It can make it appear as if each application has its own private, exclusive copy of the data, even when hundreds of programs are accessing it simultaneously. This property is called **isolation**.
-*   **Data Integrity:** The rules about what the data should look like (e.g., a quantity must be a positive integer) are no longer scattered across application code. Instead, they are defined once and stored within the database itself as **constraints**. The DBMS then enforces these rules for *every* write operation from *every* application. Any attempt to insert invalid data is rejected, guaranteeing the quality of the data for everyone.
-*   **Crash Recovery:** A DBMS uses sophisticated techniques, such as logging and careful ordering of disk writes, to ensure that operations are **atomic** and **durable**. An atomic operation is an all-or-nothing affair. A classic example is transferring money from a savings to a checking account, which involves two steps: a debit and a credit. The DBMS guarantees that either both steps complete successfully or, if a crash happens midway, neither step has any lasting effect. Durability guarantees that once the DBMS reports that a change is complete, that change will survive any subsequent system crash or power failure.
-
-By centralizing control, the DBMS provides a powerful abstraction. It hides the messy, complex details of file manipulation, concurrency, and recovery from the application developer. The developer can now focus on their application's logic, trusting the DBMS to keep the data safe, consistent, and available.
-
-The chaotic diagram from before is transformed into one of order and control:
-
-```
-   Application A        Application B        Application C
- (Sales Reporting)    (Data Entry Script)   (Inventory Check)
-         |                   |                   |
-         v                   v                   v
-      +-----------------------------------------------+
-      |                                               |
-      |           Database Management System          |
-      | (Enforces Concurrency, Integrity, Recovery)   |
-      |                                               |
-      +-----------------------------------------------+
-                           |
-                           v
-                 +---------------------+
-                 |   Protected Data    |
-                 |       (Files)       |
-                 +---------------------+
-```
-
-If BuzzDB were to continue its evolution, its next major step would not be to add more features to the `main` function. The next step would be to split it in two. The core data structures and file management logic would be moved into a server process that runs continuously. The `main` function would become a client application that connects to this server to insert and query data.
-
-This transition from a program that manipulates files to a client that communicates with a data server is the conceptual leap that defines a database system. Having established *why* such systems are necessary, the following chapters will begin to explore *how* they are built, starting with the fundamental question of how a DBMS organizes data on disk to provide access that is not only safe but also efficient.
-
-## Anatomy of a Tiny Database
-
-Imagine we're building that sales-tracking application. Storing data in a simple text file, with one sale per line, seems easy at first. Maybe we use commas to separate the product ID from the sale amount. But this approach quickly becomes fragile. What if a product description contains a comma? How do we ensure every line has exactly two values? How do we enforce that the product ID and sale amount are always numbers? The file itself has no rules; the burden of interpreting the data correctly falls entirely on every piece of of code that reads it. This is a recipe for bugs and maintenance headaches.
-
-A database system's first job is to bring order to this chaos. Instead of treating data as a loose collection of strings or bytes, it imposes a structure. It provides a way to declare, "Every record in this collection will have these specific named fields, and each field will hold a certain type of data." This declaration is called a **schema**. The schema acts as a contract, a blueprint for the data. By enforcing this contract, the database guarantees that the data is consistent and predictable, freeing the application developer from the tedious and error-prone task of parsing and validating raw text on every read.
-
-Our first tiny database, BuzzDB, introduces this fundamental concept of structured data right away. It doesn't store raw strings in a file; it defines a precise C++ structure for each and every record it will manage. This is our first step up the ladder of abstraction, moving from a formless sea of bytes to a well-defined collection of information.
-
-Source excerpts:
+A **schema** specifies the structure of the data. For the sales table we need two named fields, their types, and some account of what the fields denote. Here is the part of the schema that BuzzDB expresses in C++.
 
 #### `Tuple` in `03-buzzdb.cpp:12-16` <a id="ch1-tuple-12-16"></a>
 
-A `Tuple` gives each sale two fields: a product key and a value.
+The declaration specifies two integers. The application supplies their meaning: `key` is a product number and `value` is an amount.
 
 ```cpp {14-15}
 12	class Tuple {
@@ -219,9 +174,19 @@ A `Tuple` gives each sale two fields: a product key and a value.
 16	};
 ```
 
+One object of this class represents one **tuple**, or row. For instance, `Tuple t = {101, 5};` records a sale of product 101 for 5. The declaration would accommodate a sale of product 5 for 101 equally well. Reversing the arguments is a perfectly good C++ operation.
+
+The name `key` deserves some care. A key of a table, in the relational sense, identifies a row uniquely. BuzzDB calls its first field `key` because it uses the field to look up a product in a map. Product 3 alone accounts for three rows in our file. The product number is therefore not a key of the sales table.
+
+In fact, the two sales of product 3 for 200 agree in every field. If the only question is how much we took in, we need merely count them both. If a clerk is to cancel the second sale and retain a record of which sale was canceled, we have omitted something from the schema. A sale number would do.
+
+### Two Representations of the Sales
+
+The following definition of `BuzzDB` is common to all three programs. Notice that the method that prints the report never refers to `table`.
+
 #### `BuzzDB` in `03-buzzdb.cpp:18-44` <a id="ch1-buzzdb-18-44"></a>
 
-Follow a sale through `insert()`. We build a `Tuple`, append it to the table, and add its value to the list for that key.
+Lines 30 and 31 record the sale twice. The report on lines 35 through 43 consults only the second copy.
 
 ```cpp {28-32,35-40}
 18	class BuzzDB {
@@ -253,134 +218,74 @@ Follow a sale through `insert()`. We build a `Tuple`, append it to the table, an
 44	};
 ```
 
-### The `Tuple`: A Structured Record
+The declaration on line 25 makes `table` a vector of tuples. `insert` appends each new tuple to the end. Three calls, `insert(101, 5)`, `insert(205, 2)` and `insert(101, 10)`, produce the following table.
 
-The smallest unit of structured data in BuzzDB is the `Tuple`. The name "tuple" is a formal term from mathematics and relational database theory for an ordered list of elements. In database terms, you can think of a tuple as a single **row** or **record**.
-
-Let's look at [`Tuple` (lines 12-16)](#ch1-tuple-12-16).
-
-This simple C++ class is our schema. It's a blueprint that dictates the structure for every single record we'll store. It makes two important declarations:
-
-1.  **Fields (or Attributes):** Every `Tuple` will have exactly two parts: one named `key` and another named `value`. In a more general database, these would be called columns or attributes. For our sales-tracking example, `key` could represent a product ID, and `value` could represent the quantity sold in a single transaction.
-2.  **Data Types:** Both `key` and `value` are declared as `int`, meaning they must be integers. The system will not allow us to store a product ID of `"apple"` or a sales quantity of `3.14`. This type enforcement is a critical feature of a database, preventing a whole class of data corruption errors.
-
-When we create an object from this class, we get an **instance** of the schema—a concrete record holding actual data. For example, a record representing the sale of 5 units of product #101 would be a `Tuple` object in memory where `key` is `101` and `value` is `5`.
-
-| C++ Construct | Database Concept | Sales Example |
+| Position in the vector | Product number (`key`) | Amount (`value`) |
 | :--- | :--- | :--- |
-| `class Tuple { ... }` | Schema / Row Type | The definition of a sales record |
-| `int key;` | Attribute / Column | Product ID |
-| `int value;` | Attribute / Column | Quantity Sold |
-| `Tuple t = {101, 5};` | Record / Row / Tuple | A specific sale of 5 units of product 101 |
+| 0 | 101 | 5 |
+| 1 | 205 | 2 |
+| 2 | 101 | 10 |
 
-This structure is a massive improvement over a comma-separated string like `"101,5"`. With the `Tuple` class, the meaning of the data is attached to the data itself. Any part of the program that receives a `Tuple` object can access `my_tuple.key` and `my_tuple.value` without ambiguity. There's no need to parse strings, split by commas, or convert text to integers. The C++ type system, guided by our schema, handles that for us. This is the first, most fundamental layer of data abstraction a database provides.
+The three rows constitute the present **instance** of the table. A fourth sale changes the instance. It leaves the schema alone.
 
-### The `table`: A Collection of Records
+The vector gives us the sales in order of entry. To find all the amounts for product 101 by scanning it, we have to examine positions 0, 1 and 2. We examine position 1 solely to establish that we have no use for it.
 
-A single record is useful, but a database needs to manage a *collection* of records. In the relational model, the primary container for data is the **table**. A table is simply a collection of tuples (rows) that all share the same schema. If our `Tuple` class defines the shape of a single sales record, then a table would hold all the sales records for our store.
+Line 21 declares an **index**, an auxiliary structure that gives us another way to find the data. In this case it is an ordered map from a product number to a vector of amounts. For the same three calls the map contains just two entries.
 
-BuzzDB implements its table with a familiar C++ data structure: a standard library vector. Inside the `BuzzDB` class, we find this declaration (see [`table`, line 25](#ch1-buzzdb-18-44)).
+| Product number | Amounts |
+| :--- | :--- |
+| 101 | 5, 10 |
+| 205 | 2 |
 
-This line says that the `table` member is a `std::vector`, and every element inside that vector must be a `Tuple` object. This single line of code elegantly enforces the core rule of a table: homogeneity. You cannot add an integer, a string, or any other kind of object to this vector. Every single element must conform to the `Tuple` schema we defined earlier.
+On the first call, `index[101]` creates an entry whose value is an empty vector. The call to `push_back` adds 5 to it. On the third call, `index[101]` finds the existing vector, to which `push_back` adds 10. No search of the table is involved.
 
-Let's trace how data gets into this table. The `BuzzDB` class has an [`insert` (lines 28-30)](#ch1-buzzdb-18-44) method.
+Many indexes contain the locations of rows. This one contains the amounts themselves. Consequently it suffices for computing the report. It does not suffice for reconstructing the order of entry. We could have entered the sale of product 205 first or last and obtained precisely the same map.
 
-When a user calls `db.insert(101, 5)`, the method first creates a `newTuple` that conforms to our schema. Then, `table.push_back(newTuple)` appends this new, structured record to the end of the vector.
+> #### True or false?
+>
+> After two calls to `insert(7, 12)`, the entry for 7 in an initially empty index contains two amounts.
+>
+> **True.** There is one map entry for 7. Each call appends 12 to its vector, so the entry contributes 24 to the sum.
 
-If we were to execute a series of insertions, our in-memory `table` would grow. Let's visualize the state of the `table` vector after a few calls:
+### An Invariant of the Index
 
-1.  `db.insert(101, 5);`
-2.  `db.insert(205, 2);`
-3.  `db.insert(101, 10);`
+For a given product, read the table in order and copy down the amount of each sale of that product. We should obtain exactly the vector in the index, repetitions and all. A product with no rows should have no entry.
 
-The `table` vector would look like this in memory:
+A condition of this kind, which every operation is required to preserve, is called an **invariant**.
 
-```
-table (std::vector<Tuple>)
-+-------+
-| index | Tuple Content
-+-------+------------------+
-|   0   | { key: 101, value: 5  } |
-|   1   | { key: 205, value: 2  } |
-|   2   | { key: 101, value: 10 } |
-+-------+------------------+
-```
+For the empty database the condition holds. Suppose it holds before a call to [`insert`](#ch1-buzzdb-18-44). Appending `(101, 7)` to the table adds 7 to the end of the sequence we would obtain for product 101. Line 31 puts it in just that position in the index. Neither statement changes the sequence for any other product. Thus any number of successful calls to `insert` will preserve the condition.
 
-This structure represents a database table containing three rows. Each row has the same two columns, `key` and `value`, as dictated by the `Tuple` schema. The collection of all these rows, stored in the `std::vector`, is the **instance** of the table—the actual data present at a given moment, as opposed to the schema, which is the blueprint.
-
-By using `std::vector`, BuzzDB gets a simple, contiguous-in-memory storage layout for its table. This is a common starting point for in-memory database systems. However, as we'll see in later chapters, scanning a vector from beginning to end to find a specific record can be very slow for large tables. This performance challenge is precisely why database systems develop more sophisticated storage structures and indexes, a topic we'll get a sneak peek at next.
-
-### The `BuzzDB` Class: An In-Memory DBMS
-
-We've seen the building blocks: the `Tuple` for individual records and the `std::vector` for the table. But what ties them all together? What component actually *is* the database management system (DBMS)? In our tiny system, that role is played by the [`BuzzDB` (lines 18-44)](#ch1-buzzdb-18-44) class.
-
-The `BuzzDB` class is the engine. It encapsulates the data structures that store the data and provides a public set of methods for users to interact with that data. This is a crucial design principle known as **data abstraction**. The user of the `BuzzDB` class doesn't need to know *how* the data is stored or *how* a query is executed. They only need to know about the public interface:
-
--   To add data, they call `insert(key, value)`.
--   To run a specific analysis, they call `selectGroupBySum()`.
-
-The user doesn't directly manipulate the `table` vector or the `index` map. They interact with the database through its defined API. This separation is powerful. It means we could completely change the internal implementation of BuzzDB without breaking the user's code. For example, we could replace the `std::vector` with a more complex disk-based data structure, and as long as the `insert` and `selectGroupBySum` methods still work as advertised, the user's application would be unaffected.
-
-#### The Public Interface and the Hidden Internals
-
-Let's look closer at the components of the `BuzzDB` class.
-
-The `public` section defines the contract with the outside world. In this version of BuzzDB, the `table` itself is public, which is a bit of a leaky abstraction—a more mature system would likely make it private and provide a `select` method to retrieve data. However, the methods `insert` and `selectGroupBySum` are classic examples of an API. They provide services: data insertion and data aggregation.
-
-The `private` section contains the implementation details that the user doesn't and shouldn't need to worry about. Here we find an [`index` (line 21)](#ch1-buzzdb-18-44).
-
-An **index** is a supplemental data structure that a database uses to speed up data retrieval. In this case, `std::map` provides a fast way to look up all the `value`s associated with a given `key`. Notice how the [`selectGroupBySum` (lines 35-41)](#ch1-buzzdb-18-44) method uses this index directly.
-
-Instead of scanning the entire `table` vector, which could be very large, this function iterates through the `index`. The `index` has already pre-grouped all the values by their key. This makes calculating the sum for each group much more efficient. If we had 1 million sales records but only 100 unique products, this query would iterate through just 100 entries in the map, rather than 1 million tuples in the vector.
-
-The [`insert` (lines 28-31)](#ch1-buzzdb-18-44) method is responsible for keeping both the table and the index in sync.
-
-This is a perfect example of encapsulation. The complexity of maintaining the index is hidden inside the `insert` method. The user just calls `insert`, and the `BuzzDB` object handles the messy details of ensuring all internal data structures are consistent. We will dedicate entire chapters to the theory and implementation of indexing, but for now, it's enough to see it as a hidden performance optimization managed by the DBMS engine.
-
-The `BuzzDB` class, even in this minimal form, demonstrates the core anatomy of a database system:
--   It defines a **schema** for its data (`Tuple`).
--   It organizes records conforming to that schema into a **table**.
--   It **encapsulates** the data and the logic for manipulating it, providing a clean public API and hiding the complex internal details, like indexes.
-
-This structure—a central engine class managing collections of structured records—is the foundation upon which all database systems are built.
-
-### Check Your Understanding
-
-1.  **Schema Modification:** Suppose you wanted to add a `timestamp` to every record in BuzzDB to track when a sale occurred. What specific lines of code in the `Tuple` and `BuzzDB` classes would you need to change?
-2.  **Data Abstraction:** The current `BuzzDB` class declares its `table` member as `public`. What is one potential problem with allowing users to directly access and modify the `table` vector? How would making it `private` and adding a `select` method improve the design?
-3.  **Query Execution:** Imagine the `selectGroupBySum` method was implemented by scanning the `table` vector instead of using the `index`. Write a few sentences or a small code snippet describing how that alternative implementation would work. For a table with *N* rows and *K* unique keys (where *K* is much smaller than *N*), which approach would be faster and why?
-
-## Telling the Database What, Not How
-
-Let's return to our sales-tracking application. We've been diligently recording every transaction, and our tiny database is growing. Each time a customer buys a product, we add a new entry: the product's unique identifier and the amount of the sale. After a few weeks, we have thousands of these entries. The raw data is useful for record-keeping, but it doesn't give us much insight. Staring at a long list of individual sales doesn't tell us which products are our bestsellers or which ones are underperforming.
-
-To run the business, we need to ask higher-level questions. A critical one might be: "What is the total revenue generated by each product?" We don't want to see every single sale for product #42; we want to see the *sum* of all sales for product #42. And we want this summary for every product we sell. This is not a request to retrieve a specific piece of stored data; it's a request for a new piece of information, a calculation derived from the raw data.
-
-How would we get this answer? If we were managing the data in a simple file or a basic array in our program, we would have to write a specific piece of code to compute it. We'd need to invent an algorithm: create a temporary data structure, loop through all the sales records, and carefully accumulate the totals for each product. We would be telling the computer precisely *how* to arrive at the answer.
-
-Look at [`selectGroupBySum` (lines 35-43)](#ch1-buzzdb-18-44). The outer loop visits each product key. The inner loop adds up the sales for that product.
-
-A database system offers a profoundly different approach. Instead of writing a detailed recipe, we can simply state our request. We tell the database *what* we want—a summary of sales grouped by product—and trust it to figure out the best way to produce the result. This distinction between specifying the "what" versus the "how" is one of the most powerful ideas in data management, and it's the foundation upon which modern analytics and applications are built.
-
-### The Query: A Request for Insight
-
-In our BuzzDB system, the request for a product sales summary is handled by a single method call: `selectGroupBySum()`. From the perspective of the application developer using the database, this is a simple, high-level operation. It's a black box. We don't need to know what gears are turning inside; we just need to know what question it answers.
-
-Let's imagine our `table` inside BuzzDB contains the following sales data after a few transactions:
-
-| Key (Product ID) | Value (Sale Amount) |
-| :--------------- | :------------------ |
-| 101              | 50                  |
-| 102              | 20                  |
-| 101              | 30                  |
-| 103              | 100                 |
-| 102              | 15                  |
-| 101              | 12                  |
-
-This table represents the raw, unprocessed facts. To get our summary, the application code would simply create a BuzzDB object, insert this data, and then make the call:
+Does it follow that the class preserves the invariant? The following is a legal C++ statement on the three-row table:
 
 ```cpp
-// Application code using BuzzDB
+db.table[0].value = 8;
+```
+
+The amounts for product 101 are now 8 and 10. The report still gives 15. Nothing went wrong in the addition.
+
+The proof covered all calls to `insert`. It neglected an operation that the declaration `public:` on line 23 also permits. A client can change `table` without changing `index`. Making `index` private protects the map against an assignment by the client. It does not protect the agreement between the map and the table.
+
+A reasonable revision would make both structures private, provide a way to read a sale without modifying it, and supply a correction operation that maintains the invariant. Before specifying that operation, we would have to settle how the clerk identifies the sale to be corrected. A product number and an amount would not distinguish the two sales on lines 49 and 50 of [the first program](#ch1-main-43-57).
+
+> #### Check Your Understanding
+>
+> 1. Can two tables give the same report but different indexes? Give the smallest example you can find.
+> 2. Suppose `table` is private, but a method returns a mutable reference to a tuple in it. Can a client still invalidate the index?
+> 3. Would comparing the number of sales and their sum for each product suffice to check the invariant? Give a reason or a counterexample.
+
+## Grouped Sums and Query Plans
+
+The store asks for the total sales of each product. Before writing a program for the purpose, we ought to be able to say whether a proposed answer is correct.
+
+Here is one specification. For every product number that occurs in the sales table, give one pair consisting of that number and the sum of the amounts in all its rows. Give no other pairs.
+
+This disposes of two questions that the original request left open. A repeated sale counts as often as it occurs. A product that did not sell gets no line in the report. A merchant who wants a zero opposite the name of every unsold product will have to supply the catalog as well as the sales. Two stores may have identical sales files and quite different catalogs.
+
+### The Result of a Query
+
+Which product sold most often, and which brought in the most money? It is worth trying the report on a file for which the two answers differ. Here are six sales entered in a fresh database.
+
+```cpp
 BuzzDB db;
 db.insert(101, 50);
 db.insert(102, 20);
@@ -388,81 +293,52 @@ db.insert(101, 30);
 db.insert(103, 100);
 db.insert(102, 15);
 db.insert(101, 12);
-
-// Ask the database for the summary
 db.selectGroupBySum();
 ```
 
-When this code runs, we expect to see a result that aggregates the data, like this:
+After the sixth insertion the three entries in the map are as follows. The last row gives the result of `selectGroupBySum`. The sums are computed on request.
 
+```lab sales 6
+Sales after 6 insertions
+Product | [101] | 102 | 103
+Amounts | 50, 30, 12 | 20, 15 | 100
+Sales | 3 | 2 | 1
+Sum | +92 | +35 | +100
 ```
+
+The lines printed by BuzzDB are:
+
+```text
 key: 101, sum: 92
 key: 102, sum: 35
 key: 103, sum: 100
 ```
 
-This output directly answers our business question. We can see that product 101 is our top earner so far, followed by 103, and then 102. The application developer got this insight without writing any loops, creating any temporary variables to hold sums, or managing any complex data structures. They simply made a request. They *declared* their need for a grouped summation. The name of the method, `selectGroupBySum`, perfectly captures this declarative spirit. It describes the logical operation we want to perform on our data, abstracting away the mechanical steps required to actually compute it.
+Product 101 sold most often. Product 103 brought in the most money. Neither fact accounts for the order of the lines in the report.
 
-This is the "what." It's a clean, conceptual request. The developer's focus remains on the application's goals (e.g., "display a sales report") rather than on the low-level details of data manipulation.
+The operation that reduces several amounts to one number is called **aggregation**. Summation, counting and taking a maximum are three different aggregations. **Grouping** determines which rows contribute to each calculation. In this case the rows in a group are precisely those with the same product number.
 
-### The Implementation: A Procedural Recipe
+We can check the answer for product 101 without knowing anything about the index. The first, third and sixth calls supplied amounts of 50, 30 and 12. Their sum is 92. To check the whole answer we must also account for the other groups and verify that none has been omitted or listed twice.
 
-Now, let's open the black box. While the application developer enjoys the simplicity of a single method call, the database programmer who wrote BuzzDB had to provide a concrete implementation. They had to write the step-by-step recipe—the *procedure*—for calculating the result. This is the "how."
+### Execution in BuzzDB
 
-Inside BuzzDB, the [`selectGroupBySum` (lines 35-43)](#ch1-buzzdb-18-44) method contains a specific algorithm that operates on the system's internal data structures. Let's examine the code closely.
+The index after the six calls is as follows. The last column shows successive values of the local variable `sum` during the report. It is not part of the index.
 
-This code is not a high-level description of a result; it's a detailed set of instructions for the CPU to follow. Let's trace its execution with our sample data to see how it produces the summary.
+| Product | Amounts in the index | Values of `sum` |
+| :--- | :--- | :--- |
+| 101 | 50, 30, 12 | 0, 50, 80, 92 |
+| 102 | 20, 15 | 0, 20, 35 |
+| 103 | 100 | 0, 100 |
 
-Recall that BuzzDB maintains an `index` which is a `std::map<int, std::vector<int>>`. After our six `insert` calls, the `index` looks like this:
+The outer loop of [`selectGroupBySum`](#ch1-buzzdb-18-44) takes one entry at a time from `index`. For the first entry, `pair.first` is 101 and `pair.second` is the vector containing 50, 30 and 12. Each execution of line 39 adds one amount. When the inner loop ends, `sum` is the sum of the entire vector. The index invariant tells us why this is also the sum required by the specification.
 
-```
-{
-  101: [50, 30, 12],
-  102: [20, 15],
-  103: [100]
-}
-```
-A `std::map` in C++ keeps its keys sorted, so the iteration will proceed in the order of keys 101, 102, and then 103.
+The position of line 37 is material. If we initialized `sum` just once, before the outer loop, the first line would still be correct. The next two sums would be 127 and 227. A test with a thousand sales of one product would fail to disclose this error. Two sales of different products, the first for a nonzero amount, would disclose it.
 
-1.  **Outer Loop Begins:** The `for` loop on line 36 starts iterating through the `index`. The first element is the key-value pair for product 101. The variable `pair` now holds `{key: 101, value: [50, 30, 12]}`.
+The order of the output comes from `std::map`, which in this declaration orders the integer keys from least to greatest. Our specification permits any order. If the program that prints the report relies on ascending product numbers, we had better put the requirement in the specification.
 
-2.  **Initialize Accumulator:** On line 37, a local variable `sum` is created and initialized to `0`. This variable will accumulate the total for the current key, 101.
+### A Declarative Query
 
-3.  **Inner Loop Begins:** The code enters the nested `for` loop on line 38. This loop iterates through the vector associated with the current key: `[50, 30, 12]`.
-    *   First iteration: `value` is `50`. On line 39, `sum` becomes `0 + 50 = 50`.
-    *   Second iteration: `value` is `30`. `sum` becomes `50 + 30 = 80`.
-    *   Third iteration: `value` is `12`. `sum` becomes `80 + 12 = 92`.
-
-4.  **Inner Loop Ends:** The vector has been fully processed.
-
-5.  **Print Result:** On line 41, the code prints the final result for the current group: `key: 101, sum: 92`.
-
-6.  **Outer Loop Continues:** The outer loop moves to the next element in the `index`. The variable `pair` now holds `{key: 102, value: [20, 15]}`.
-    *   Line 37: A *new* `sum` variable is created and initialized to `0`.
-    *   Line 38: The inner loop begins for the vector `[20, 15]`.
-        *   First iteration: `sum` becomes `0 + 20 = 20`.
-        *   Second iteration: `sum` becomes `20 + 15 = 35`.
-    *   Line 41: The code prints the result: `key: 102, sum: 35`.
-
-7.  **Outer Loop's Final Iteration:** The loop proceeds to the last element, `{key: 103, value: [100]}`.
-    *   Line 37: `sum` is reset to `0`.
-    *   Line 38: The inner loop runs once. `sum` becomes `0 + 100 = 100`.
-    *   Line 41: The code prints the final line: `key: 103, sum: 100`.
-
-8.  **Method Ends:** The outer loop has processed all the unique keys in the index, and the method finishes.
-
-This detailed trace reveals the procedural heart of the operation. The programmer who wrote this function made several explicit algorithmic choices:
-*   **Iteration Strategy:** To iterate through the `index` map first, and then the value vectors.
-*   **State Management:** To use a local variable `sum` that is reset for each group.
-*   **Data Structure Dependency:** The algorithm is tightly coupled to the specific structure of the `std::map` and `std::vector`. If the data were stored differently, the entire procedure would have to be rewritten.
-
-This is the "how." It's a specific, rigid, and carefully coded recipe for turning the raw data into the desired summary.
-
-### The Power of Abstraction
-
-We have now seen two sides of the same coin. The application developer sees a simple, declarative request: `selectGroupBySum()`. The database system executes a complex, procedural algorithm involving nested loops and state management. The separation between these two views is the central value proposition of a database management system.
-
-This separation is formalized in languages like SQL (Structured Query Language), the standard for interacting with relational databases. In SQL, our request for a product sales summary would be written as a single, clear statement:
+The following SQL statement expresses the request for totals. Suppose `sales_table` has the same two integer fields as our tuples, neither of which admits a missing value.
 
 ```sql
 SELECT key, SUM(value)
@@ -470,129 +346,82 @@ FROM sales_table
 GROUP BY key;
 ```
 
-Let's break down how this SQL query maps to the "what" we described earlier.
+The statement specifies the result independently of the procedure used to compute it. Such a query is called **declarative**. To require increasing product numbers we would add `ORDER BY key` after `GROUP BY key`.
 
-*   `SELECT key, SUM(value)`: This clause specifies *what* we want to see in our result. We want the `key` column and a new, calculated column representing the sum of the `value` column.
-*   `FROM sales_table`: This tells the database *where* to find the source data.
-*   `GROUP BY key`: This is the crucial instruction. It tells the database to organize the rows into groups based on unique values in the `key` column and then perform the aggregation (`SUM`) on each group.
+The early BuzzDB programs do not accept this statement. They offer a function named `selectGroupBySum`. Calling a function spares the caller the trouble of writing its body, but the person who wrote the function has already settled on one algorithm. If we want the maximum instead of the sum, the SQL expression requires the substitution of `MAX` for `SUM`. The BuzzDB programmer must supply another operation or generalize the existing one.
 
-Notice what's missing. The SQL query contains no loops, no mention of maps or vectors, no variable initializations, and no instructions for how to print the output. It is purely declarative. It is a logical description of the desired result, not an algorithm for computing it.
+There is a separate question even when the required result is fixed. How shall the system compute it? A choice of operations and the order in which to perform them is a **query plan**. Consider three plans for our six rows.
 
-The contrast with the C++ implementation is stark.
+1. Use the existing map and sum each vector, as BuzzDB does.
+2. Read the table once. Keep a running sum for each product in a temporary table indexed by product number. Discard the temporary table after printing the report.
+3. Sort the rows by product number. Add consecutive amounts until the number changes, print the sum, and start the next group. At the end, print the last group if there was one.
 
-| Aspect | Procedural (BuzzDB C++) | Declarative (SQL) |
+For our six sales the second plan needs room for three running sums and a means of finding the right one. The third needs only one sum at a time once the rows are sorted. If the file arrives in product order, we can dispense with sorting. If it arrives in order of sale, sorting may be the most expensive part of the plan.
+
+We can even divide the work between two processors. Give the first three sales to one and the last three to the other. Their partial sums for product 101 are 80 and 12. Adding the two gives 92. The corresponding argument for an average is false. The two averages for product 101 are 40 and 12. Their average is 26, whereas the three sales average `92 / 3`. The first processor has twice as many sales of this product as the second. We can combine partial sums and counts, then divide once.
+
+A **query optimizer** chooses among plans on the basis of information such as the indexes available, the expected number of groups and the memory it can use. The estimates can be wrong. We can require the optimizer to preserve the answer; it is seldom practicable to require it to find the fastest possible plan.
+
+> #### Check Your Understanding
+>
+> 1. Write a loop for `selectGroupMax` and the corresponding SQL query. Would initializing the maximum to zero work if a product had only refunds?
+> 2. Replace the ordered map by an unordered map. Which part of the six-sale report may change? Under what specification would the change be an error?
+> 3. The store now wants products with a total of zero listed separately from products with no sales. What data would you need to distinguish the two?
+
+## The Cost of an Index
+
+For the daily report alone I would dispense with both the table and the index in BuzzDB. On reading a sale I would add its amount to the total for its product and forget the sale.
+
+Suppose the store later asks how many sales of product 3 were for 200. The total of 500 is consistent with zero, one or two such sales. If we want to answer questions of this sort, there is a good reason to keep the table. Is there also a reason to keep the index?
+
+### Work Done at Insertion
+
+With just the table, the principal work of [`insert`](#ch1-buzzdb-18-44) is to append a tuple to a vector. Occasionally the vector runs out of space and has to move its contents to a larger allocation. Over a long sequence of appends the average cost per append is bounded by a constant. We say that appending takes **amortized constant time**.
+
+Maintaining the index requires looking up the product in a map, possibly creating a new entry, and appending an amount to another vector. With `K` distinct products, the map operation takes time at most proportional to `log K` for large `K`. Two calls to `push_back` in the listing do not entitle us to conclude that insertion takes twice as long. The lookup is a different operation, and the two vectors need not run out of space at the same time.
+
+We can give a useful lower bound on the extra storage without timing anything. For `N` sales the product vectors together contain `N` amounts. If an `int` occupies four bytes, ten million sales require another 40 million bytes for those amounts alone. This leaves out unused capacity, the map entries, the vector objects and the space used by the allocator.
+
+What do we buy for this expenditure? If the store asks for the sales of product 101, a map lookup gives us the relevant vector. If the vector contains six amounts, we can read those six even if there are ten million sales. For the report on *all* products the calculation is different.
+
+### Work Done at Query Time
+
+Suppose there are 10,000,000 sales of 5,000 products. In [`selectGroupBySum`](#ch1-buzzdb-18-44) the outer loop runs 5,000 times. How many times does the inner statement `sum += value` run?
+
+Every sale contributed one amount to one vector. The lengths of the vectors must therefore add up to 10,000,000. That is the number of additions. The answer is the same if one product accounts for half the sales. The index has done the grouping in advance. It has done none of the addition.
+
+For comparison, suppose we have a list of the 5,000 product numbers but no index. We might take each product in turn and search the whole table for its sales. This would make 5,000 passes over ten million rows, or 50 billion comparisons of product numbers. It would still make ten million additions.
+
+The calculation is correct. The inference that the index makes the report 5,000 times faster would be unwarranted. We have counted different operations, and we have chosen a particularly poor program to compete with the index.
+
+The one-pass plan of the preceding section is a better competitor. Here is the computation using a temporary hash table. It requires the C++ header `<unordered_map>`.
+
+```cpp
+std::unordered_map<int, int> totals;
+for (const auto& sale : db.table) {
+    totals[sale.key] += sale.value;
+}
+```
+
+On the first occurrence of a key, `totals[sale.key]` supplies an integer initialized to zero. On subsequent occurrences it supplies the sum so far. This plan makes ten million visits to the table and ten million hash table lookups. Under the usual assumption of constant expected time per lookup, the expected work is proportional to the number of sales.
+
+| Plan | Work for the full report | Extra state |
 | :--- | :--- | :--- |
-| **Focus** | **How** to compute the result | **What** result is desired |
-| **Code Snippet** | `for (auto...){ int sum=0; for(...){...} }` | `SELECT ..., SUM(...) ... GROUP BY ...;` |
-| **Level of Detail** | Specifies exact execution steps, data structures, and state management. | Specifies logical properties of the result set. |
-| **Flexibility** | The implementation is fixed. To change the algorithm, the C++ code must be rewritten. | The database is free to choose the best algorithm. The query remains the same. |
+| One scan per product | 50 billion key comparisons and 10 million additions | A list of product numbers and one sum |
+| BuzzDB's index | 5,000 group visits and 10 million additions | The index kept between reports |
+| One scan with hashing | 10 million lookups and 10 million additions | 5,000 temporary totals |
 
-This last point—flexibility—is the secret superpower that this abstraction unlocks. Because the user only declares *what* they want, the database system is free to choose the most efficient *how*. The C++ code in BuzzDB is just one possible way to calculate a grouped sum. Is it the best way?
+We have omitted the cost of printing 5,000 lines from all three counts. If the lines must be in product order, the hash table plan also has to put its 5,000 results in order. It need not sort ten million sales.
 
-Maybe. For a small amount of data that fits in memory, this nested loop approach is simple and effective. But what if our `sales_table` had billions of rows and didn't fit in memory? What if the database was running on a machine with 64 CPU cores?
+In the usual notation, repeated scanning takes `O(KN)` work. Traversing the index takes `O(K + N)`. The hash table plan takes expected `O(N)` work before any final sort. These figures concern one report. In particular, they charge the hash table plan for constructing its table and the BuzzDB plan nothing for constructing its index.
 
-A sophisticated database system could analyze the SQL query and the state of the data and choose a completely different execution plan:
-*   **Parallelism:** It could split the data into 64 chunks and have each CPU core calculate partial sums for its chunk simultaneously. A final step would combine these partial sums into the final result.
-*   **Disk-Based Algorithms:** If the data is too large for memory, it could use external sorting or hashing algorithms that spill intermediate results to disk, ensuring the query can complete without running out of RAM.
-*   **Different Indexing:** It might use a different type of index that is more efficient for aggregation, and the query planner would be smart enough to choose it.
+### Measuring the Cost of a Report
 
-Crucially, the user's SQL query—`SELECT key, SUM(value) ...`—would not change at all. The application developer can remain blissfully unaware of these complex, low-level implementation details. The database's internal query optimizer is responsible for finding an efficient procedural plan to satisfy the user's declarative request. This frees the application developer to focus on business logic and allows the database system to evolve and improve its internal algorithms, making everyone's queries faster without requiring a single line of application code to be rewritten.
-
-This is the fundamental contract of a database system: you tell me what you want, and I'll handle how to get it for you, and I promise to do it as efficiently as I can. The journey from a simple, hard-coded method like BuzzDB's `selectGroupBySum` to a full-fledged query optimizer that can generate plans for any SQL query is a long one, which we will explore in the chapters to come. But the core principle—the separation of what from how—is present even in our tiny system.
-
----
-
-#### Check Your Understanding
-
-1.  **Procedural Thinking:** Following the pattern in `selectGroupBySum`, write a brief, C++-like pseudocode description for a new BuzzDB method, `selectGroupMax()`, that finds the maximum sale amount for each product key.
-
-2.  **Declarative Thinking:** Write the equivalent declarative SQL query for the task in the previous question (finding the maximum value per key).
-
-3.  **Implementation Details:** The `std::map` in C++ keeps its keys sorted. This means BuzzDB's `selectGroupBySum` will always print its results in ascending order of the key (101, 102, 103).
-    *   If we replaced the `std::map` with a `std::unordered_map` (which does not guarantee order), would the *correctness* of the sums change?
-    *   How might the output appear different to the user?
-    *   Why is the concept of "output order" completely absent from the SQL query you wrote? What would you need to add to your SQL query to guarantee the results are sorted by key?
-
-## The Need for Speed and Structure
-
-As our sales-tracking application grows, so does our data. What begins as a handful of records quickly becomes thousands, then millions. A user might ask a simple question: "What were the total sales for each product last quarter?" For a small dataset, almost any program that arrives at the correct answer is good enough. But when the dataset is massive, "good enough" is no longer sufficient. A program that takes three hours to generate a daily report is a program that fails to meet the needs of the business. The difference between a query that runs in a fraction of a second and one that runs for hours often comes down to the way the data is organized.
-
-This is one of the central challenges in database system design: how do we store data not just for correctness, but for speed? The answer is rarely to just dump all the records into a simple list and search through it every time a question is asked. Instead, database systems use specialized data structures to arrange data in ways that make common queries incredibly fast. These structures are often invisible to the end-user, who simply writes a declarative query and expects a fast response. But under the hood, they are the engines of performance.
-
-In our evolving `BuzzDB` implementation, we can see the first hint of this principle at work. If we look closely at the `BuzzDB` class, a curious detail emerges. It doesn't store our data in just one place; it stores it in two.
-
-Watch the two calls to `push_back` in [`insert` (lines 28-32)](#ch1-buzzdb-18-44). One adds a row to the table. The other adds the sale amount to the list for that product.
-
-There is a `std::vector` named `table` and a `std::map` named `index`. Both seem to hold the same information about keys and values. This appears redundant. Why would we use precious memory to store the same data twice in two different ways? This duplication isn't a mistake; it's a deliberate design choice that reveals a fundamental concept in database performance: the index.
-
-### Why Store the Data Twice?
-
-The duplication of data in `BuzzDB`'s `table` and `index` members is the key to its efficiency. These two structures serve distinct and complementary purposes. The `table` vector is the primary storage, the system's source of truth. The `index` map is an *auxiliary* data structure, a carefully organized copy of some of the data, designed to accelerate specific types of queries.
-
-Think of the `table` vector like the main text of a book. It contains all the information, stored sequentially in the order it was written, or in our case, inserted. When a new tuple arrives, our [`insert` (lines 28-31)](#ch1-buzzdb-18-44) method simply appends it to the end of the vector.
-
-This `push_back` operation is very fast. The `table` acts like a simple log or a heap file in a large-scale database system, where new data is efficiently added to the end without needing to rearrange existing data. It faithfully records the history of transactions in the order they occurred.
-
-The `index` map, on the other hand, is like the index at the back of that same book. The book's index is redundant; every topic listed in it also appears in the main text. But its value is immense. If you want to find every page that mentions "query optimization," you don't read the entire book from cover to cover. You go to the index, find the entry for "query optimization," and are given a pre-compiled list of page numbers. The index provides a shortcut, a faster path to the information you need.
-
-Our `BuzzDB::index` does the same thing. It is a `std::map` where each entry's key is a product ID from our sales data, and its value is a `std::vector` of all sales amounts for that product. As each new tuple is inserted, we don't just append it to the `table`; we also update the [`index` (lines 28-31)](#ch1-buzzdb-18-44).
-
-The line `index[key].push_back(value)` is where the magic happens. If `key` is new, the map creates a new entry for it. If `key` already exists, it finds the existing entry and appends the new `value` to the associated vector. This means that at any given moment, the `index` contains our data pre-sorted and pre-grouped by key.
-
-This organization comes at a cost. Every `insert` operation now does twice the work: it writes to the `table` *and* to the `index`. This small upfront cost during data insertion is an investment. The spectacular return on that investment comes when it's time to ask questions of our data.
-
-### An Index for Fast Grouping
-
-The payoff for maintaining our `index` becomes clear when we need to run an aggregate query, such as calculating the total sales for every product. In SQL, this query would look something like `SELECT SUM(value) ... GROUP BY key`. Our `BuzzDB` has a method for exactly this purpose: `selectGroupBySum`.
-
-Look at [`selectGroupBySum` (lines 35-43)](#ch1-buzzdb-18-44).
-
-The code is remarkably simple and efficient. The outer loop iterates directly over the `index` map. Because a map only stores unique keys, this loop executes exactly once for each distinct product ID in our dataset. For each `pair` in the map, `pair.first` is the product key, and `pair.second` is the `std::vector` containing every sale value associated with that key. The inner loop then walks through this vector and calculates the sum.
-
-The crucial insight here is that the expensive work of "grouping"—finding and collecting all records for a given key—was already completed during the `insert` operations. The query doesn't need to hunt through a massive list of tuples to find the ones it needs. The `index` serves them up on a silver platter, already bundled together.
-
-To appreciate how significant this is, let's compare this indexed approach to a naive implementation that only uses the `table` vector. If we didn't have our `index`, how would we calculate the sum for each group?
-
-A common approach would be a nested loop algorithm:
-1.  First, find the set of all unique keys. We could do this by iterating through the entire `table` once and inserting each key we see into a `std::set` or similar structure.
-2.  Then, for *each* of those unique keys, iterate through the *entire* `table` a second time. In this inner loop, we would check if the current tuple's key matches the unique key we're currently processing. If it does, we add its value to a running total for that key.
-
-This nested-loop approach gets the right answer, but it is catastrophically slow on large datasets. Let's quantify the difference with a concrete example.
-
-Imagine our sales database contains 10,000,000 transaction records (`N = 10,000,000`). These transactions are for 5,000 different products, so we have 5,000 unique keys (`K = 5,000`).
-
-**Scenario 1: The Indexed Query (BuzzDB's `selectGroupBySum`)**
-
-The query iterates through the `index` map. The map has `K` (5,000) entries. For each entry, it sums the values in the associated vector. The total number of values across all vectors is `N` (10,000,000). So, the total work is roughly proportional to iterating through all the values once. The number of primary operations is on the order of `N`.
-
-*   **Work Done:** ~10,000,000 value additions.
-
-**Scenario 2: The Naive Scan (No Index)**
-
-1.  **Find Unique Keys:** We scan the `table` once. This takes `N` (10,000,000) operations.
-2.  **Sum for Each Key:** We now loop `K` (5,000) times. Inside this loop, we perform a full scan of the `table`, which has `N` (10,000,000) tuples.
-    *   Total work for this step = `K * N` = `5,000 * 10,000,000` = `50,000,000,000`.
-
-The total work is dominated by the second step. The number of primary operations is on the order of `K * N`.
-
-*   **Work Done:** ~50,000,000,000 tuple comparisons and additions.
-
-The difference is staggering. The indexed approach performs work proportional to the number of records, while the naive scan performs work proportional to the number of records *times* the number of unique groups.
-
-| Approach | Strategy | Algorithmic Complexity | Operations for our Example |
-| :--- | :--- | :--- | :--- |
-| **Indexed Query** | Iterate over pre-grouped map | O(N) | ~10 million |
-| **Naive Scan** | Nested loop over raw table | O(K * N) | ~50 billion |
-
-The indexed query is roughly 5,000 times faster than the naive scan in this scenario. A query that takes one second with an index could take over an hour and a half without one. This is not a minor optimization; it is the difference between a usable system and an unusable one. This is why database systems are built around the concept of indexes.
-
-### If You Can't Measure It, You Can't Improve It
-
-The performance difference we just calculated is not merely a theoretical exercise. It has a direct and measurable impact on the system's runtime. Recognizing this, the latest version of our `BuzzDB` program introduces a new and critical feature: a stopwatch.
+The third version of BuzzDB times the program. Whether it times the operation we had in mind is another matter.
 
 #### `main` in `03-buzzdb.cpp:46-74` <a id="ch1-main-46-74"></a>
 
-What, exactly, are we timing? Find the two calls to `now()` in `main`. Loading the sales and printing the totals both happen between them.
+The first clock reading precedes construction of `db`. The second follows the call that prints the totals.
 
 ```cpp {48,59-61,67,70-71}
 46	int main() {
@@ -626,195 +455,203 @@ What, exactly, are we timing? Find the two calls to `now()` in `main`. Loading t
 74	}
 ```
 
-This code uses C++'s `<chrono>` library to capture a high-resolution timestamp before the work begins and another after it completes. By subtracting the start time from the end time, it calculates the total duration of the loading and querying process and prints it to the screen.
+The interval from line 48 to line 67 includes opening the file, reading and converting the integers, building both structures, computing the sums and issuing the output operations. It excludes the destruction of `db` and the printing of the elapsed time. The output stream may still have buffered characters when the second clock reading is taken.
 
-This addition marks a pivotal moment in the development of our database. It signals a shift in focus from just correctness to correctness *and* performance. Performance in a database system is not a luxury; it is a core requirement. The ability to benchmark—to measure the execution time of our operations—is the first and most essential step toward engineering a high-performance system.
+For a program run once each evening, charging it for loading the data is quite reasonable. To compare two such programs, remove the index maintenance from the one that uses the hash table. Otherwise we shall be charging that program for an index it never consults. Use the same file for both, check that the answers agree, and arrange for the same treatment of ordering and output.
 
-Without this timer, our discussion of O(N) versus O(K\*N) would remain abstract. But with it, we can *prove* the value of our indexed design. If we were to write the naive O(K\*N) version of `selectGroupBySum` and run both versions against a large input file, the timer would give us concrete evidence of the index's power. We would see one version complete in milliseconds and the other take many seconds or even minutes.
+For a database kept open all day we should make a different experiment. Measure loading and index construction separately. Time the reports on data already in memory, with printing outside the interval if it is the computation we wish to measure. Run each case several times. Record the number of sales, the number of products and the distribution of sales among products.
 
-This practice of benchmarking is fundamental to database development. System designers constantly experiment with different data structures, algorithms, and implementation techniques. Every choice is validated by measuring its impact on performance across a wide range of workloads. Does adding a new index slow down insertions too much? Does a new query algorithm perform well when data is distributed unevenly? These questions can only be answered through rigorous measurement.
+Suppose maintaining the index costs an extra 12 seconds during loading and saves 2 seconds on each report. These are assumed times. Six reports would pay for the index, and the seventh would give a net saving. If the indexed report takes longer, there is no such number of reports. The clock in `03-buzzdb.cpp` alone cannot tell us which case we have.
 
-The simple timer in `BuzzDB` is our first tool for this kind of analysis. It empowers us to treat performance as a feature we can design, build, and test, just like any other. As we move forward, we will see how this focus on measurement guides the development of more sophisticated database components. For now, it provides the definitive justification for the `index` that sits at the heart of our system, transforming `BuzzDB` from a simple data container into a genuinely efficient query-processing engine.
+Before running this experiment I would ask what changes between reports. If the question and the data are the same seven times, there is a cheaper procedure. Keep the first answer.
 
----
+> #### Check Your Understanding
+>
+> 1. Suppose each day's file is read once, a report is printed, and the program exits. Which costs in the table above would you include in a comparison of the complete programs? What costs are missing?
+> 2. A clerk wants the product numbers for which at least one sale had amount `v`. How much of the present index might have to be examined? Design an index for this request that lists each product only once.
 
-#### Check Your Understanding
+## Transactions and Data Independence
 
-1.  **The Cost of Indexing.** The `index` in `BuzzDB` makes the `selectGroupBySum` query much faster, but it adds extra work to every `insert` call. Describe a hypothetical workload (i.e., a mix of `insert` and `selectGroupBySum` calls) where this trade-off might be a bad one, causing the overall application to run slower than it would without the index.
+In all three versions of BuzzDB we can interrupt the report, discard everything in memory, and start over. Subject to the file remaining unchanged, the new run will give the same answer. It would be wasteful to write a recovery procedure for the half-computed sum of the sales of product 101.
 
-2.  **Designing a New Index.** Suppose you need to add a new query method to `BuzzDB`: `void selectKeysByValue(int v)`, which should quickly find and print all keys that have at least one associated sale of amount `v`.
-    *   Would the existing `std::map<int, std::vector<int>> index` be helpful for making this query fast? Why or why not?
-    *   Propose a new auxiliary data structure you could add to the `BuzzDB` class to accelerate this specific query. Describe its type and explain how you would modify the `insert` method to maintain it.
+Now let the cash register call `insert` to record a sale for which there is no other record. The very same instruction has acquired a new obligation. Once the cashier has been told that the sale is recorded, starting the program over must not make the sale disappear.
 
-## The Full DBMS Promise: Beyond BuzzDB v003
+### Atomicity and Durability
 
-Our current version of BuzzDB is a significant step forward. By reading data from a file into memory and building an index, it can perform a `GROUP BY` aggregation much faster than a simple script could. For its specific, single-shot task, it is both correct and efficient. But what happens when we move beyond a simple script and try to build a real-world application that must be reliable day in and day out?
+A **transaction** is a unit of work that the application asks the database system to accept or reject as a whole. Recording a sale might include adding a row to the sales table and reducing the quantity in stock. The application specifies that the two changes belong together. One cannot expect a DBMS to deduce this from the fact that the statements are adjacent in a program.
 
-The real world, with its power outages, concurrent users, and evolving business requirements, is a harsh environment for simple programs. The current design of BuzzDB, while effective in a controlled setting, is incredibly fragile when exposed to these pressures. This fragility reveals the vast gap between a data-processing script and a true database management system (DBMS). A DBMS doesn't just store and retrieve data; it makes a set of powerful promises about the safety, consistency, and accessibility of that data. Let's explore these promises by subjecting BuzzDB v003 to a few "what if" scenarios that any real application must handle.
+If a transaction is accepted, we say it **commits**. If it is abandoned, it **aborts**. **Atomicity** requires that all its changes take effect or none do. **Durability** requires that a committed change survive the failures the system undertakes to tolerate, ordinarily including a process crash and loss of power.
 
-### What if the System Crashes?
+To see the distinction, suppose the sale survives a crash but the required reduction in stock does not. We have lost atomicity. Suppose instead that the cashier received confirmation of the commit and both changes disappeared. The two changes have been treated alike, but we have lost durability.
 
-See [`main` (lines 50-62)](#ch1-main-46-74).
+There is a temptation to illustrate a failure of atomicity by pulling the plug between lines 30 and 31 of [`insert`](#ch1-buzzdb-18-44). In BuzzDB as written the experiment will not work. Both vectors are in volatile memory. On restart there will be no trace of either one.
 
-The `db` object, with its `table` and `index`, lives entirely in the computer's main memory. When the program eventually exits or the server is rebooted for maintenance, that memory is wiped clean. The next time the program starts, it re-reads the original `output.txt`, and any new sales that were inserted into the `db` object are gone forever. This is a catastrophic failure for a real business.
+Consider instead a proposed version that writes the table and the index to separate files. We begin with one sale of product 101 for 25 and enter a second for 50. Suppose the new table reaches storage before the new index.
 
-This scenario highlights the need for the first core promise of a DBMS: **durability**. A durable system guarantees that once an operation or set of operations (called a *transaction*) has been *committed*—meaning the system has acknowledged it as successful—the resulting data will survive any subsequent system failure, be it a software crash, an operating system reboot, or a power outage. To achieve this, a DBMS must write data to persistent storage, like a solid-state drive or hard disk, in a very careful way. BuzzDB, by keeping all its state in memory, offers zero durability.
-
-There is a second, more subtle problem related to crashes. Consider [`insert` (lines 28-32)](#ch1-buzzdb-18-44).
-
-This single logical operation—inserting a new sales record—is actually two separate modifications to our in-memory data structures. Line 30 adds the new tuple to the main `table` vector. Line 31 adds the new value to the list associated with the key in our `index` map. What would happen if the power cord were pulled from the wall right after line 30 executed but before line 31 could begin?
-
-If our data were being written to persistent storage, we would be left in a dangerously inconsistent state. The new record would exist in the main table data, but it would be missing from the index. A query that scanned the whole table might see the record, but our fast, index-based `selectGroupBySum` query would not. It would produce the wrong sum, silently failing to include the partial insert.
-
-| State Before `insert(101, 50)` | State After Crash (mid-insert) | Correct Final State |
+| State on storage | Table amounts for 101 | Index amounts for 101 |
 | :--- | :--- | :--- |
-| **`table`**: `[{101, 25}]` | **`table`**: `[{101, 25}, {101, 50}]` | **`table`**: `[{101, 25}, {101, 50}]` |
-| **`index`**: `{101: [25]}` | **`index`**: `{101: [25]}` | **`index`**: `{101: [25, 50]}` |
-| *Consistent* | *Inconsistent!* | *Consistent* |
+| Before the insertion | 25 | 25 |
+| After only the table has been written | 25, 50 | 25 |
+| After both writes | 25, 50 | 25, 50 |
 
-This "all-or-nothing" requirement is the second core promise of a DBMS: **atomicity**. An atomic operation, or a transaction composed of many operations, is treated as a single, indivisible unit of work. It either completes in its entirety, or it has no effect on the database at all. A DBMS guarantees that even in the face of crashes, it will never leave the database in a half-finished, inconsistent state. It uses sophisticated logging and recovery techniques, which we will explore in later chapters, to either roll back the effects of an incomplete transaction or ensure it finishes completely upon restart.
+If the machine fails in the middle state, a scan will give 75 and an index lookup will give 25. It would be quite unsatisfactory to let the answer depend on which query plan the optimizer happened to choose.
 
-### What if Multiple Users Connect?
+One remedy is to keep a durable record of which changes committed and recover the table accordingly. The index can then be rebuilt from the recovered table. This may take some time, but it establishes a useful distinction. We must be able to recover the information about the sales. We need not preserve every data structure used to answer questions about them.
 
-Our `main` function simulates a single user operating on the database. A real DBMS must handle requests from hundreds or thousands of users and application threads simultaneously. Let's imagine two cashier terminals at a store, both connected to a central BuzzDB server. At the exact same moment, one cashier records a sale of a product (ID 101) for $50, while the other records a sale of the same product for $75.
+### Concurrent Operations
 
-In our system, this would correspond to two different threads of execution both calling `db.insert()` at nearly the same time.
+Suppose two registers record sales of 50 and 75 for the same product. Starting with a total of 25, we expect a total of 150 after both transactions commit, irrespective of their order.
 
-*   Thread A: `db.insert(101, 50);`
-*   Thread B: `db.insert(101, 75);`
+There are two difficulties here. The first concerns C++. Two threads calling `insert` on the same `BuzzDB` object can concurrently modify the same `table` vector and the same vector of amounts. Without synchronization these conflicting accesses constitute a data race. C++ does not specify the outcome. A calculation showing just which sale will be lost would be spurious.
 
-The standard C++ data structures we use, `std::vector` and `std::map`, are not designed for this kind of concurrent access. They are not *thread-safe*. When multiple threads try to read and write to the same container without coordination, chaos can ensue. This is known as a *race condition*.
+For this example we could put a mutex around the entire insertion and require the reporting routine to acquire the same mutex while reading. Suppose we have done so, and that every individual operation on our database is now safe.
 
-Let's trace a possible, and disastrous, execution of the line `index[key].push_back(value)`:
+The second difficulty remains. Add a stock count and let the registers sell the last unit of a product. Each register reads the count, sells the unit if the count is positive, and writes back the count less one.
 
-1.  **Thread A** executes `index[101]`. It finds the existing `std::vector` for product 101 and gets a reference to it.
-2.  **Thread B** executes `index[101]`. It also finds the *exact same* `std::vector` in memory and gets its own reference to it.
-3.  **Thread A** calls `push_back(50)` on the vector. To add the new element, the vector might discover it doesn't have enough capacity. It allocates a completely new, larger chunk of memory, copies all the old elements over, adds the new element `50`, and then deallocates the old memory.
-4.  **Thread B** now calls `push_back(75)`. Its reference, however, still points to the old, deallocated memory location that Thread A just abandoned. Writing to this location is undefined behavior; it might corrupt other data, cause an immediate program crash, or, worst of all, appear to succeed while silently losing the update from Thread A.
+| Step | Register A | Register B | Stock |
+| :--- | :--- | :--- | :--- |
+| 1 | Reads 1 | | 1 |
+| 2 | | Reads 1 | 1 |
+| 3 | Records a sale and writes 0 | | 0 |
+| 4 | | Records a sale and writes 0 | 0 |
 
-The final state of the index could be wrong, containing only one of the two new sales, or the entire data structure could be corrupted, leading to future crashes. This is unacceptable.
+The operations in the table can be performed one at a time by a single thread. The final count is even a permissible count. Nevertheless, the store has sold its last unit twice.
 
-This brings us to the third core promise of a DBMS: **isolation**. Isolation guarantees that even when multiple transactions are executing concurrently, they do not interfere with one another. From the perspective of any single transaction, it appears as if it is the only transaction running on the entire system. The DBMS creates this powerful illusion by using concurrency control protocols, such as locking, to carefully manage access to data. The result is that the final state of the database is guaranteed to be the same as if the transactions had run one after another in some serial order.
+We have been careful to protect the reading of the count and the writing of the count. We have left unprotected the interval in which the count is used. The decision to sell and the change in stock must belong to one transaction. **Isolation** concerns what one transaction may observe of another's work. At the **serializable** isolation level the result of the committed transactions, including the values they read, must agree with some execution of those transactions one at a time. Neither serial order in this example permits both sales. A system could make one register wait, or abort a transaction and have the application retry it.
 
-Together, Atomicity, Isolation, and Durability form three of the four foundational guarantees of any transactional database system. The full set is known by the acronym **ACID**.
+A weaker isolation level need not exclude every such anomaly. A practical alternative for this particular case is a single conditional operation that reduces the count only if it is positive and reports whether it succeeded. The register may confirm the sale only if the reduction succeeded and the transaction committed.
 
-The final letter, C, stands for **Consistency**. This property ensures that a transaction brings the database from one valid state to another. Consistency is a shared responsibility. The application developer defines what a "valid state" means through business rules (e.g., "a product's inventory count can never be negative," or "an order's total must equal the sum of its line items"). The DBMS enforces these rules using features like data types, `NOT NULL` requirements, and check constraints. If a transaction attempts an operation that would violate a rule, the DBMS rejects the entire transaction, preserving the database's consistency. BuzzDB has no such features; it would happily let you `insert` a sale with a negative value.
+### Consistency
 
-| Property | Guarantee | BuzzDB v003 Status |
-| :--- | :--- | :--- |
-| **A**tomicity | Transactions are treated as a single, all-or-nothing unit of work. | **No.** A crash during `insert` can leave the `table` and `index` inconsistent. |
-| **C**onsistency | A transaction brings the database from one valid state to another. | **No.** There is no mechanism to define or enforce data integrity rules. |
-| **I**solation | Concurrent transactions do not interfere with each other. | **No.** The use of standard, non-thread-safe containers would lead to data corruption. |
-| **D**urability | The effects of a committed transaction survive system failures. | **No.** All data is stored in volatile memory and is lost when the program ends. |
+A database is **consistent** with respect to a set of rules if it satisfies them. The index invariant is one rule. The requirement that every sale refer to an existing product is another. It is useful to write down the rule before asking the system to enforce it.
 
-### What if the Schema Changes?
+For example, the constraint that stock never be negative is satisfied at every step in the preceding table. If the store started with one unit and received no deliveries or returns, a more informative rule would require that the number sold plus the number on hand equal one. At step 4 the left side is two.
 
-Let's consider one final "what if" scenario, one that deals not with crashes or concurrency, but with the simple, inevitable reality of change. Our sales-tracking application has been successful, and the marketing team now has a new request: they want to analyze sales trends over time. To do this, we need to store the timestamp of each sale in addition to the product ID and sale amount.
+The DBMS can enforce declared constraints. The application is responsible for specifying the right constraints and for preserving rules that it does not express to the DBMS. A transaction that charges the wrong customer can be atomic, isolated and durable.
 
-How would we update BuzzDB v003 to accommodate this new requirement? The changes would ripple through our entire program.
+The customary abbreviation **ACID** stands for atomicity, consistency, isolation and durability. Here are four different tests we might apply to a system that records sales.
 
-1.  **Data Structure:** The `Tuple` struct, which defines the physical layout of our records, must be modified.
-    ```cpp
-    // Old version
-    struct Tuple { int key; int value; };
-    // New version
-    struct Tuple { int key; int value; long timestamp; };
-    ```
-2.  **File Format:** The format of our input file, `output.txt`, must change. Each line now needs a third column for the timestamp.
-3.  **Parsing Logic:** The file-reading loop in `main` must be updated to parse this third value.
-    ```cpp
-    // Old version
-    while (inputFile >> field1 >> field2) { /* ... */ }
-    // New version
-    while (inputFile >> field1 >> field2 >> field3) { /* ... */ }
-    ```
-4.  **API:** The `insert` method's signature must change to accept the new data.
-    ```cpp
-    // Old version
-    void insert(int key, int value);
-    // New version
-    void insert(int key, int value, long timestamp);
-    ```
+| Property | Test |
+| :--- | :--- |
+| Atomicity | Can an aborted sale leave the stock reduced? |
+| Consistency | Does the stock balance agree with the sales and deliveries? |
+| Isolation | Can two transactions each sell the last unit? Under which isolation level? |
+| Durability | After a confirmed commit and a power failure, can we recover the sale? |
 
-Every part of our system—from the way data is stored on disk to the in-memory data structures to the application logic—is tightly coupled. A simple change to the business requirements forces a cascade of breaking changes across the entire codebase.
+BuzzDB v003 has no transaction interface. In particular, the return from `insert` is not a commit. It tells the caller that two in-memory updates have been made.
 
-A real DBMS is designed to prevent this. It provides a crucial abstraction called **data independence**. This is the principle of separating the application's view of the data (the *logical schema*) from the way that data is physically organized on disk (the *physical schema*).
+### Changes in the Representation of a Sale
 
-**Physical data independence** lets us change how the database stores a sale without touching the report. Adding an index ought to be the database administrator's business. In BuzzDB, `selectGroupBySum` knows it's working with a `std::map`, so replacing that map may send us back into the reporting code.
+The owner wants the time of each sale recorded in order to decide when to staff the store. The daily totals are still wanted. The time of sale has no bearing on the sum. Why should the change concern the author of the report?
 
-**Logical data independence** goes a step further. Even the definition of a sale can change in ways that leave the report alone. We ought to be able to add a `timestamp` and let an older application keep asking for just `key` and `value`.
+Our program specifies both how to add up the amounts and how to recognize the end of a sales record. The second specification is now wrong.
 
-### The Road Ahead
+Suppose we settle on an integer time measured in seconds from the start of the day. A possible revision of the row type is:
 
-At the beginning of the chapter, entering a sale meant editing `main`. The text file took care of that. We can even feed the program a million sales now, provided every one of them consists of two integers in the right order.
+```cpp
+struct Tuple {
+    int key;
+    int value;
+    int seconds_since_midnight;
+};
+```
 
-That proviso is easy to overlook. We moved the sales out of the source code, but the definition of a sale is still in there, in a little C++ struct named `Tuple`.
+The code that obtains the time must supply it. The file writer must record it. The reader must distinguish the new records from old ones, and `insert` must copy the new field into the tuple. Choosing zero for an unknown time would record every old sale as having occurred at midnight.
 
----
+The report, on the other hand, uses only the product number and the amount. We could keep the index just as it is. The body of `selectGroupBySum` would then require no change whatever.
 
-#### Check Your Understanding
+**Logical data independence** is the ability to change the logical schema while preserving the views of the data on which existing programs depend. For the daily report a view containing just `key` and `value` will do. An old program that enters sales presents a different problem. If a time is now required, we have to say where it will come from. A view cannot supply a fact that nobody recorded.
 
-1.  **Atomicity vs. Durability.** A bank transfer involves two steps: debiting account A and crediting account B. Describe a system crash scenario that would violate atomicity, leaving the bank's books unbalanced. Then, describe a different scenario where a transaction completes successfully but a subsequent crash violates durability, causing the transfer to be lost.
-2.  **Data Independence.** Your company's `products` table is currently stored in a simple text file. A database administrator decides to migrate it to a new, compressed, binary file format to save disk space. If the application that reads this table has physical data independence, what changes, if any, do the application developers need to make to their code? Why?
-3.  **Isolation.** Two users try to book the last available seat on a flight at the same time. User A's transaction reads the seat count (1), and User B's transaction also reads the seat count (1). User A's transaction then updates the count to 0 and confirms the booking. User B's transaction does the same. What is the final seat count, and what is the real-world problem for the airline? How does the principle of isolation prevent this?
+**Physical data independence** concerns changes in how the data is stored and accessed. We might compress the file, rearrange the records, or replace the ordered map by a hash table. A program that asks only for totals by product should continue to work. A program that expects the fourth sale at `db.table[3]` has made a more particular demand.
+
+> #### Check Your Understanding
+>
+> 1. A bank transfers 50 from one account to another. Give one failure that violates atomicity and a different failure that violates durability without violating atomicity.
+> 2. A program that reads a sales file stops working when the file is compressed. A second program stops working when a field is added to each sale. Which kind of data independence is at issue in each case?
+> 3. Two transactions each read that a flight has one vacant seat. Each confirms a passenger and sets the vacancy count to zero. Can either serial order account for both confirmations? Why would a check for negative counts fail to detect the error?
+
+We began by taking the sales out of the C++ program. The definition of a sale is still there. In fact it occurs twice, once in the declaration of `Tuple` and once in the expression that reads two integers. If the two definitions disagree, the compiler has no occasion to complain. Chapter 2 considers a representation in which we can specify the fields of a tuple when we construct it, instead of when we compile the program.
 
 ## Key Terms
 
-### A sale in two places
+### Data and Its Representation
 
-**Database management system (DBMS).** The software that manages a shared collection of data. The database is the collection itself; two applications can use the same DBMS to read it.
+**Database management system (DBMS).** Software that manages a database on behalf of application programs. Several programs may use the same DBMS to enforce a common rule for updating a file.
 
-**Tuple.** One row. The first [`Tuple`](#ch1-tuple-12-16) gives a sale two integer fields, a key and a value. Nothing in that declaration says the key occurs only once.
+**Schema.** The definition of the structure of the data. The rows currently in a table constitute an instance of its schema.
 
-**Index.** An auxiliary way to find data. In [`BuzzDB::insert`](#ch1-buzzdb-18-44) the map stores a list of amounts for each key, so a sale contributes to both the table and the map.
+**Tuple.** A row of a table. The [first BuzzDB tuple](#ch1-tuple-12-16) has two integer fields.
 
-### What the client can count on
+**Index.** An auxiliary structure for finding data by some attribute or combination of attributes. The [BuzzDB index](#ch1-buzzdb-18-44) associates a product number with a list of amounts.
 
-**Declarative query.** A description of the desired result. Asking for a total per store leaves open whether the engine sorts, hashes, or walks a map.
+**Invariant.** A condition that each operation is required to preserve. Agreement between a table and its index is an invariant of the implementation.
 
-**Aggregation.** Reducing a collection of values to a result. `selectGroupBySum` computes a separate sum for each key, including every occurrence of a repeated amount.
+**Data independence.** The ability to change a representation without changing the programs that use the data. Physical data independence concerns storage and access methods. Logical data independence concerns the views presented to applications when the schema changes.
 
-**Atomicity.** All the effects of a transaction take place or none do. Two consecutive C++ statements don't acquire this property by being in the same function.
+### Queries
 
-**Durability.** Once a commit succeeds, its effects must survive a crash. Reopening yesterday's input file won't recover sales recorded only in today's process.
+**Aggregation.** Computing a single result, such as a count or sum, from a collection of values. Grouping by product gives a separate collection for each product.
+
+**Declarative query.** A specification of the required result that leaves the choice of algorithm to the system.
+
+**Query plan.** The operations chosen to compute a query result. A scan followed by a sort and a running sum is one plan for computing totals by product.
+
+### Transactions
+
+**Transaction.** A unit of work that commits or aborts as a whole.
+
+**Atomicity.** A transaction takes effect in its entirety or has no effect on the database.
+
+**Consistency.** A correct transaction takes a database satisfying the specified rules to another state satisfying them.
+
+**Isolation.** Restrictions on the effects that concurrent transactions can have on one another. Serializability requires agreement with some serial execution.
+
+**Durability.** The effects of a committed transaction survive the failures covered by the recovery procedure.
 
 ## Exercises
 
-### The refund on the receipt
+### Repeated Sales and Refunds
 
-The register sends `(7, 12), (3, 8), (7, 12), (7, -5)`. Each pair is a separate sale or refund. Start with an empty [BuzzDB table and index](#ch1-buzzdb-18-44).
+A register sends `(7, 12), (3, 8), (7, 12), (7, -5)`. Each pair records a distinct sale or refund. Start with an empty [table and index](#ch1-buzzdb-18-44).
 
-1. Draw the vector and the map after the four inserts. In what order does the program print the groups?
-2. A colleague replaces each list of amounts with a set. Which total changes, and what information has the set lost?
+1. Draw the vector and the map after the four insertions. Write the two lines that `selectGroupBySum` prints, in order.
+2. A programmer proposes keeping a set of amounts for each product in place of the vector. Which total changes? Specify a representation that combines equal amounts without changing the answer.
 
-### A repair that makes things worse
+### Correcting a Sale
 
-A clerk corrects the second sale from 8 to 18 by changing the tuple in the vector. The map is left alone. The next report still says 8.
+In the preceding exercise the clerk meant to enter 18 for product 3. The clerk changes the second tuple in the table from `(3, 8)` to `(3, 18)`. The report still gives 8.
 
-1. Explain the discrepancy using the loop in `selectGroupBySum`. Would calling `insert(3, 18)` instead implement a correction?
-2. Write a consistency check that would catch the mistake even if two errors happened to cancel in the sum.
+1. Account for the result by reference to [lines 35 through 41](#ch1-buzzdb-18-44). What total would the report give if the clerk called `insert(3, 18)` instead of changing the tuple?
+2. Describe a procedure for checking the index against the table. It should detect two incorrect entries for the same product even when the errors cancel in the sum.
 
-### Closing time
+### Retaining the Sales Records
 
-A shop wants today's total every minute and an itemized receipt for any sale returned next month. Its proposed database keeps only a running total per store.
+A shop wants a sales total every minute and a duplicate of any customer's itemized receipt on request during the next month. A proposed system keeps only a running total for each store for each day.
 
-1. Give two different sales histories that this design cannot distinguish. Which request can it still answer?
-2. Design a record for the shop to retain. If the cashier gets a success message just before a power failure, what must the reopened database be able to show?
+1. Give two sales histories that the system cannot distinguish. Which of the shop's requests can it satisfy?
+2. Specify the records you would keep and how you would find a particular receipt. Suppose the cashier receives confirmation of a sale just before a power failure. State what the reopened database must contain.
+
+### Cumulative Problem: A second delivery of the sales file
+
+A store sends its sales to headquarters. On Tuesday it sends Monday's file again. Two genuine sales may have the same product and amount.
+
+1. Give two histories that call for different totals but supply the same sequence of pairs to `insert`.
+2. Add enough information to the input to distinguish the histories. State the condition the table and the index must satisfy after each delivery.
 
 ## Recommended Papers
 
-### A question that outlives its storage
+### Codd on Data Independence
 
 [A Relational Model of Data for Large Shared Data Banks](https://doi.org/10.1145/362384.362685)
 
 E. F. Codd. *Communications of the ACM*, 1970.
 
-Suppose we sort the sales file by amount instead of by store. Which parts of the clerk's request should have to change?
+The order in which a report lists products need not be the order in which the sales were made. In v003 the report gets its order from the map. A replacement for the map could preserve every sum and change the order of the lines.
 
-### Following a request through a DBMS
+### Query Processing and Recovery
 
 [Architecture of a Database System](https://doi.org/10.1561/1900000002)
 
 Joseph M. Hellerstein, Michael Stonebraker, and James Hamilton. *Foundations and Trends in Databases*, 2007.
 
-Trace the corrected sale from a client request to stable storage. Which jobs fall outside the little class we built?
+Correcting the amount of a sale requires finding the sale, preventing interference with the correction and retaining the result after a failure. The paper describes the division of these duties among parts of a database system.

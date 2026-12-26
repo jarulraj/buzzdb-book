@@ -1,8 +1,14 @@
 # Chapter 15: Column Stores and Analytical Execution
 
-A column store puts values from the same field together. That layout changes how many pages a report reads, how well the data compresses, and how many values a processor can handle at once.
+A report on a million orders may require a million prices and no addresses. How many addresses must we read to get the prices?
 
-## The Two Worlds of Data: OLTP vs. OLAP
+We can give a numerical answer by laying out the same table twice, once by rows and once by columns, and counting the pages read in each case. Putting like quantities next to one another also gives us an opportunity to represent them in fewer bits and to operate on several of them with one instruction.
+
+> #### What changed in BuzzDB?
+>
+> Keep the comparison and sum fixed. The [row program](#ch15-queryrowstorage-156-174) reads eight fields per record. The [column program](#ch15-querycolumnarstorage-177-206) can omit six whole files. These two experiments change the representation of the input, not the question put to it.
+
+## Transaction processing and analysis
 
 The shipping clerk and the CEO both need the orders table. The clerk needs one order at a time, address and all. The CEO wants to know how much revenue came from electronics in North America last holiday season. We can leave every shipping address out of that calculation.
 
@@ -56,49 +62,49 @@ The main driver of the z-columnar experiment, which times and compares the perfo
 272	}
 ```
 
-### The World of Transactions (OLTP)
+### Individual transactions (OLTP)
 
 OLTP systems are the operational backbone of modern organizations. They are the engines behind airline reservation systems, banking applications, point-of-sale terminals, and e-commerce checkouts. Their primary purpose is to record and manage the daily transactions that drive the business.
 
-The defining characteristic of an OLTP workload is the nature of its queries. They are typically simple, predictable, and target a very small number of records. Think of common operations:
-*   **Create:** A new user signs up for an account (`INSERT`).
-*   **Read:** Retrieve a specific customer's shipping address (`SELECT` with a `WHERE` clause on a primary key).
-*   **Update:** Change the status of an order from "processing" to "shipped" (`UPDATE`).
-*   **Delete:** A user removes an item from their shopping cart (`DELETE`).
+The defining characteristic of an OLTP workload is the nature of its queries. They are typically simple, predictable, and target a small number of records. Think of common operations:
+* **Create:** A new user signs up for an account (`INSERT`).
+* **Read:** Retrieve a specific customer's shipping address (`SELECT` with a `WHERE` clause on a primary key).
+* **Update:** Change the status of an order from "processing" to "shipped" (`UPDATE`).
+* **Delete:** A user removes an item from their shopping cart (`DELETE`).
 
-These operations are highly concurrent. Thousands of users or automated systems may be issuing transactions simultaneously. Therefore, the primary performance metric for an OLTP system is not how fast it can answer one massive query, but how many of these small transactions it can process per second (TPS). High throughput and low latency are paramount.
+These operations are highly concurrent. Thousands of users or automated systems may be issuing transactions simultaneously. Therefore, the primary performance metric for an OLTP system is not how fast it can answer one large query, but how many of these small transactions it can process per second (TPS). High throughput and low latency are paramount.
 
-To achieve this, OLTP databases are almost universally built on a **row-oriented storage** model. In this model, all the attributes for a single record (or "row") are stored contiguously on disk. For example, a `Customer` record might store `CustomerID`, `FirstName`, `LastName`, `Address`, and `PhoneNumber` all next to each other in memory and on the storage device. This is incredibly efficient for OLTP workloads. When you need to retrieve all the information for customer #54321, the database can perform a single read operation to fetch the entire row. It doesn't have to jump around to different locations to piece the record together. This design minimizes disk I/O for the point-queries that dominate transactional systems.
+To achieve this, OLTP databases are almost universally built on a **row-oriented storage** model. In this model, all the attributes for a single record (or "row") are stored contiguously on disk. For example, a `Customer` record might store `CustomerID`, `FirstName`, `LastName`, `Address`, and `PhoneNumber` all next to each other in memory and on the storage device. This is efficient for OLTP workloads. When you need to retrieve all the information for customer #54321, the database can perform a single read operation to fetch the entire row. It doesn't have to jump around to different locations to piece the record together. This design minimizes disk I/O for the point-queries that dominate transactional systems.
 
 Furthermore, data in OLTP systems is typically organized into a highly **normalized** schema. Normalization is a database design technique that reduces data redundancy and improves data integrity by dividing larger tables into smaller, well-structured tables. For example, instead of storing a customer's full address in every order they place, we would store a `CustomerID` in the `Orders` table, which acts as a foreign key pointing to a single, authoritative record in the `Customers` table. This ensures that if a customer updates their address, it only needs to be changed in one place, guaranteeing consistency. While this requires joining tables to reconstruct a full picture, these joins are fast for OLTP queries that are already focused on a specific customer or order via an index.
 
-### The World of Analysis (OLAP)
+### Analytical queries (OLAP)
 
 While OLTP systems are focused on *running* the business, OLAP systems are designed to *understand* it. They answer the "big picture" questions posed by business analysts, data scientists, and executives. These are not the rapid-fire queries of an operational system but deep, exploratory dives into historical data.
 
 An OLAP query typically has two main parts:
-1.  **Filtering:** It scans a huge number of rows, but only considers those that meet specific criteria (e.g., sales from the "Electronics" category, in the "North America" region, during "Q4").
-2.  **Aggregation:** It performs a calculation—like `SUM`, `COUNT`, `AVG`—over a specific column for all the rows that passed the filter (e.g., `SUM(Revenue)`).
+1. **Filtering:** It scans a large number of rows, but only considers those that meet specific criteria (e.g., sales from the "Electronics" category, in the "North America" region, during "Q4").
+2. **Aggregation:** It performs a calculation—like `SUM`, `COUNT`, `AVG`—over a specific column for all the rows that passed the filter (e.g., `SUM(Revenue)`).
 
 The query at the heart of the BuzzDB experiment in `z-columnar.cpp` is a perfect example of a classic OLAP workload. The program first generates a large dataset and then runs a query that filters rows based on the value in one column and calculates the sum of values in another column (see [`main`, lines 244-258](#ch15-main-228-272)).
 
 The goal of this experiment is not to measure transactions per second, but to compare the total time taken (`rowStorageTime` vs. `columnarStorageTime`) to answer this single, complex question. This is the core performance metric for OLAP systems: query response time. An analyst might be willing to wait a few seconds, or even minutes, for a particularly complex query, but a response time of hours is often unacceptable.
 
-Notice the access pattern. The query needs to read one column (`column_A`) for every single row in the table to see if it meets the filter condition. Then, for the rows that pass, it needs to read a different column (`column_B`) to perform the aggregation. It has absolutely no interest in any of the other columns that might exist in the table. This is a critical observation. If our data is stored in a row-oriented layout, the database has no choice but to load entire rows from disk into memory, even though it will immediately discard most of the data it just read. This wasted I/O is a primary reason why traditional OLTP databases perform poorly on analytical workloads.
+Notice the access pattern. The query needs to read one column (`column_A`) for every single row in the table to see if it meets the filter condition. Then, for the rows that pass, it needs to read a different column (`column_B`) to perform the aggregation. It has absolutely no interest in any of the other columns that might exist in the table. This is an observation. If our data is stored in a row-oriented layout, the database has no choice but to load entire rows from disk into memory, even though it will immediately discard most of the data it just read. This wasted I/O is a primary reason why traditional OLTP databases perform poorly on analytical workloads.
 
-### Why One Size Doesn't Fit All
+### Conflicting storage requirements
 
 The fundamental conflict between OLTP and OLAP arises from their diametrically opposed access patterns. OLTP wants to read and write *all columns* for a *few rows*, while OLAP wants to read a *few columns* for *all rows*. A database architecture optimized for one will inevitably be suboptimal for the other.
 
 This tension manifests in several key areas:
 
-*   **Disk I/O:** As we've seen, row-oriented storage is ideal for OLTP's record-at-a-time access. For an OLAP query that only needs two columns out of twenty, a row-store will wastefully read the eighteen unnecessary columns from disk. The BuzzDB experiment is designed to quantify this exact cost. The [`main` (lines 266-269)](#ch15-main-228-272) function carefully tracks the number of pages read by each storage strategy.
+* **Disk I/O:** As we've seen, row-oriented storage is ideal for OLTP's record-at-a-time access. For an OLAP query that only needs two columns out of twenty, a row-store will wastefully read the eighteen unnecessary columns from disk. The BuzzDB experiment is designed to quantify this exact cost. The [`main` (lines 266-269)](#ch15-main-228-272) function carefully tracks the number of pages read by each storage strategy.
 
     We will see in a later section how a column-oriented layout can dramatically reduce the total pages read for this query by only accessing the pages containing the two columns it actually needs.
 
-*   **Concurrency:** OLTP systems rely on sophisticated locking mechanisms to allow thousands of short transactions to run concurrently without corrupting the data. A long-running OLAP query that scans an entire table can acquire locks that block these critical operational transactions for an unacceptably long time, effectively grinding the business to a halt.
+* **Concurrency:** OLTP systems rely on sophisticated locking mechanisms to allow thousands of short transactions to run concurrently without corrupting the data. A long-running OLAP query that scans an entire table can acquire locks that block these critical operational transactions for an unacceptably long time, effectively grinding the business to a halt.
 
-*   **Data Model:** The normalized schemas that prevent update anomalies in OLTP systems become a liability for OLAP. Answering a simple business question might require joining ten or fifteen tables, which is computationally expensive and difficult for analysts to write.
+* **Data Model:** The normalized schemas that prevent update anomalies in OLTP systems become a liability for OLAP. Answering a simple business question might require joining ten or fifteen tables, which is computationally expensive and difficult for analysts to write.
 
 This inherent conflict led to the widespread practice of maintaining two separate systems: an OLTP database for live operations and a separate **data warehouse** or **data lake** optimized for analytics. Data is periodically extracted from the OLTP system, transformed into a more analysis-friendly format, and loaded into the data warehouse (a process known as ETL). This separation allows each system to be optimized for its specific workload without interference.
 
@@ -114,50 +120,20 @@ The following table summarizes the key distinctions between these two worlds.
 | **Performance Metric**| Transactions per second (TPS), low latency                         | Query response time, throughput of large queries                   |
 | **Typical Data Model**| Highly normalized (e.g., 3NF) to ensure data integrity            | Denormalized (e.g., Star Schema) to simplify and speed up queries  |
 
-### Conceptual Modeling for Analysis: The Star Schema
+### The star schema
 
-Since the normalized schemas of OLTP systems are poorly suited for analytics, a different approach to data modeling is needed for data warehouses. The most common and influential model is the **star schema**. It gets its name from its visual appearance: a central table connected to several other tables, resembling a star.
+Suppose a sale records the product, the store, the date, the number of units, and the revenue. To add up the revenue from electronics we require one more fact, namely which products are electronics. We need not put the answer in every sale.
 
-The two components of a star schema are:
+In a **star schema**, a row of the **fact table** records a measurement at a specified level of detail, here one line of a sale. Each of its three keys names an entry in a **dimension table**. The product determines the category, the store determines the region, and the date determines the year and quarter.
 
-1.  **Fact Table:** This is the large central table that contains the quantitative measurements or "facts" about the business. A fact is typically a numeric value that can be aggregated, such as `SalesAmount`, `UnitsSold`, or `Profit`. The fact table also contains foreign keys that link to the surrounding dimension tables. Fact tables can be enormous, often containing billions or even trillions of rows.
-
-2.  **Dimension Tables:** These are smaller tables that surround the fact table. They contain the descriptive attributes, or "dimensions," that provide context for the facts. Dimensions are the "who, what, where, when, and why" of the data. Examples include `DimProduct` (with attributes like `ProductName`, `Category`, `Brand`), `DimDate` (with `Year`, `Quarter`, `Month`, `DayOfWeek`), and `DimStore` (with `StoreName`, `City`, `Region`).
-
-A simple star schema for a retail business might look like this:
-
-```
-      +------------------+
-      |    DimProduct    |
-      |------------------|
-      | ProductKey (PK)  |
-      | ProductName      |
-      | Category         |
-      +------------------+
-              |
-              |
-+-------------+-------------+      +----------------+
-|         FactSales         |------|    DimStore    |
-|---------------------------|      |----------------|
-| ProductKey (FK)           |      | StoreKey (PK)  |
-| DateKey (FK)              |      | StoreName      |
-| StoreKey (FK)             |      | City           |
-| UnitsSold                 |      | Region         |
-| Revenue                   |      +----------------+
-+---------------------------+
-              |
-              |
-      +------------------+
-      |     DimDate      |
-      |------------------|
-      | DateKey (PK)     |
-      | FullDate         |
-      | Quarter          |
-      | Year             |
-      +------------------+
+```scheme star
+FactSales | ProductKey | StoreKey | DateKey | UnitsSold | Revenue
+DimProduct | ProductKey | ProductName | Category
+DimStore | StoreKey | StoreName | City | Region
+DimDate | DateKey | FullDate | Quarter | Year
 ```
 
-This denormalized structure is highly optimized for OLAP queries. Let's revisit our CEO's question: "What was our total revenue for electronics in North America during the last holiday season?" Using the star schema, this translates into a relatively simple SQL query:
+The following query adds the revenue from electronics sold in North America in the fourth quarter of 2023. A sale contributes once, provided each key identifies just one dimension row and all three restrictions are satisfied.
 
 ```sql
 SELECT SUM(f.Revenue)
@@ -177,27 +153,23 @@ The query logic is straightforward: join the central fact table with the relevan
 
 #### Check Your Understanding
 
-1.  For each of the following database operations, classify it as primarily OLTP or OLAP and briefly explain your reasoning.
-    *   A customer withdrawing cash from an ATM.
-    *   A marketing team generating a report of the top 10 most-viewed products by customers aged 18-25 in the last month.
-    *   A university registrar's system enrolling a student in a course.
-    *   A city planning department analyzing traffic patterns across all major intersections over the past five years to decide where to build a new bridge.
+1. For each of the following database operations, classify it as primarily OLTP or OLAP and briefly explain your reasoning.
+    * A customer withdrawing cash from an ATM.
+    * A marketing team generating a report of the top 10 most-viewed products by customers aged 18-25 in the last month.
+    * A university registrar's system enrolling a student in a course.
+    * A city planning department analyzing traffic patterns across all major intersections over the past five years to decide where to build a new bridge.
 
-2.  Imagine you are designing a data warehouse for a hospital. The goal is to analyze patient visits. The key metrics to track are the `cost_of_visit` and `length_of_stay_in_days`. The analysis should be sliceable by patient demographics (age group, gender), diagnosis (e.g., 'influenza', 'fracture'), and the attending physician. Sketch a simple star schema for this scenario, identifying the central fact table and at least three dimension tables.
+2. Imagine you are designing a data warehouse for a hospital. The goal is to analyze patient visits. The key metrics to track are the `cost_of_visit` and `length_of_stay_in_days`. The analysis should be sliceable by patient demographics (age group, gender), diagnosis (e.g., 'influenza', 'fracture'), and the attending physician. Sketch a simple star schema for this scenario, identifying the central fact table and at least three dimension tables.
 
 ---
 
 By understanding the fundamental split between transactional and analytical workloads, we can appreciate why a single database architecture cannot serve both masters well. The pressures of OLAP—queries that scan vast histories but only touch a few columns—demand a different approach to storing data on disk. Having established this motivation, we are now ready to explore the physical storage layout that revolutionized analytical databases: the column store.
 
-## A New Foundation: Column-Oriented Storage
+## Column storage
 
-In the world of analytical databases, where queries scan millions or billions of rows to compute aggregates, the single greatest performance bottleneck is often the time it takes to move data from disk into memory. A typical analytical query, such as calculating the total sales for a specific product category, might only need to access two or three columns from a table that has dozens. If the database is forced to read the entire table—every row and every column—just to answer this simple question, it spends the vast majority of its time reading data that it will immediately discard. This is not just inefficient; at scale, it is prohibitively slow.
+Suppose a record occupies 100 bytes, four of which give the price. A file of a million such records occupies 100 million bytes, disregarding headers and unused space. A file of the prices alone would occupy four million. Either file will do for computing the sum of the prices.
 
-This problem stems from a fundamental decision in database design: how to arrange data on disk. For decades, the dominant model, born from the needs of transactional workloads, was the *row-oriented* store. In this model, all the attributes for a single record, or tuple, are stored together contiguously. The first row's data is followed by the second row's data, and so on. This is a natural and intuitive way to store records, and it is highly efficient for queries that need to access an entire row at once, like fetching a user's complete profile or an entire order's details.
-
-However, for analytical queries, this layout is deeply suboptimal. The act of reading a single column value requires reading all the other columns in the same row that happen to be stored next to it on the disk page. This observation led to a simple but profound idea: what if we organized the data on disk differently? Instead of storing rows together, what if we stored *columns* together? This is the core principle of a *column-oriented* database. By physically grouping all the values for a single attribute, a query can read only the specific columns it needs, dramatically reducing the amount of I/O required. This section will explore this foundational shift in storage architecture, using a BuzzDB experiment to demonstrate its powerful real-world impact.
-
-Source excerpts:
+For the sum of the prices of orders filled in June we need the dates also. Keeping a separate file for each field is useful only if we can tell which price goes with which date. One convention is that the *i*th entry in each column belongs to the *i*th order. A deletion must respect this convention.
 
 #### `storeData` in `z-columnar.cpp:65-109` <a id="ch15-storedata-65-109"></a>
 
@@ -303,48 +275,28 @@ Implements the same analytical query on the columnar storage files. It demonstra
 
 See [`main` (lines 242-272)](#ch15-main-228-272).
 
-### How Data Hits the Disk: Row vs. Column Layouts
+### Row and column layouts
 
-To understand the performance implications of these two storage models, we must first visualize how they translate a logical table into a physical sequence of bytes on disk. Imagine a simple `Sales` table with three integer columns: `product_id`, `quantity`, and `price`.
+Let a sale consist of three four-byte integers: a product number `P`, a quantity `Q` and a price `Price`. Consider the product number in the second sale.
 
-A traditional row-oriented database would lay out this data tuple by tuple. The values for the first sale (`P1`, `Q1`, `Price1`) are stored together, followed by the values for the second sale (`P2`, `Q2`, `Price2`), and so on. When the database reads from disk, it fetches data in fixed-size blocks called pages. A single page in a row store will therefore contain a series of complete, but heterogeneous, tuples.
-
-```text
--- Row-Oriented Storage Page --
-
-| P1, Q1, Price1 | P2, Q2, Price2 | P3, Q3, Price3 | P4, Q4, Price4 | ... |
-^------------------^
-    One complete row
+```columns layout 2
+Four sales, three fields per sale
+Row file | Sale 1 | +Sale 2 | Sale 3 | Sale 4
+In each row | P1 Q1 Price1 | +P2 Q2 Price2 | P3 Q3 Price3 | P4 Q4 Price4
+Product file | P1 | [P2] | P3 | P4
+Quantity file | Q1 | +Q2 | Q3 | Q4
+Price file | Price1 | +Price2 | Price3 | Price4
 ```
 
-A column-oriented database takes a completely different approach. It "shreds" the logical table into its constituent columns and stores each column in a separate physical location, often in its own file. All the `product_id` values are stored together, contiguously. All the `quantity` values are stored together, and all the `price` values are stored together. A page in a column store contains a long, homogeneous sequence of values from a single column.
+In the row file, three integers precede `P2`, so it starts at byte 12. In the product file only `P1` precedes it, so it starts at byte 4. The quantity and price belonging to `P2` also start at byte 4 in their respective files. The common position takes the place of a stored row identifier.
 
-```text
--- Column-Oriented Storage Pages --
+For a table of `n` such sales, either arrangement stores `3n` integers before padding. The difference concerns which other integers we must fetch to get a particular one.
 
-Page from 'product_id' file:
-| P1 | P2 | P3 | P4 | P5 | P6 | P7 | P8 | P9 | P10 | P11 | P12 | ... |
+BuzzDB's [`storeData` (lines 65-109)](#ch15-storedata-65-109) writes both representations. It writes a row in one operation to the row file. In the second pass it writes `row[j]` to `colFiles[j]` for each `j`. Changing the order of the sales in just one file would leave the number of bytes unchanged and in general give a wrong answer.
 
-Page from 'quantity' file:
-| Q1 | Q2 | Q3 | Q4 | Q5 | Q6 | Q7 | Q8 | Q9 | Q10 | Q11 | Q12 | ... |
+### Counting the pages read
 
-Page from 'price' file:
-| Price1 | Price2 | Price3 | Price4 | Price5 | Price6 | ... |
-```
-
-The key insight here is that the logical relationship between the parts of a row—the fact that `P1`, `Q1`, and `Price1` all belong to the same sale—is maintained not by physical proximity but by their shared position, or implicit offset. The first value in the `product_id` file corresponds to the first value in the `quantity` file.
-
-This is not just a conceptual model; it's precisely how BuzzDB implements the two storage formats in our experiment. The `storeData` function takes an in-memory table and persists it to disk in both layouts. First, it opens a single file for the row-wise data and a vector of files for the columnar data, one for each of the table's [`NUM_COLS` (lines 66-69)](#ch15-storedata-65-109) columns.
-
-To write the row-oriented file, the function iterates through each row of the in-memory table and writes the entire row's data as a single, contiguous block. This directly creates the physical layout we diagrammed above, where all columns for a given row are adjacent on disk (see [`storeData`, lines 77-79](#ch15-storedata-65-109)).
-
-To create the column-oriented files, the logic is inverted. The code still iterates through the rows, but for each row, it performs an inner loop through the columns. In each step of this inner loop, it writes a single integer value (`row[j]`) to the specific file corresponding to that column (`colFiles[j]`) (see [`storeData`, lines 100-102](#ch15-storedata-65-109)).
-
-After this function runs, the same logical table exists on disk in two physically distinct formats. This setup allows us to execute the same analytical query against both layouts and measure the performance difference, isolating the impact of the storage architecture itself.
-
-### The I/O Advantage in Action
-
-Having stored our data in two different ways, we can now see how this choice affects query performance. The BuzzDB experiment focuses on a classic analytical query: scan a table, filter rows based on a value in one column, and compute an aggregate (a sum) over another column.
+The query in `z-columnar.cpp` tests one integer and, if the test succeeds, adds a second integer to a sum.
 
 ```sql
 SELECT SUM(aggregate_column)
@@ -352,70 +304,60 @@ FROM table
 WHERE filter_column > threshold;
 ```
 
-Let's first examine how this query is executed on the row-oriented file. The [`queryRowStorage` (lines 161-163)](#ch15-queryrowstorage-156-174) function implements this logic. It must scan the entire `row_storage.dat` file, page by page.
+[`queryRowStorage`](#ch15-queryrowstorage-156-174) reads the eight fields of each row. It compares field 2 with 80 and, if the field exceeds 80, adds field 3 to the sum. Fields are numbered from zero. The six unused fields cost as much to read as the two used ones, per field.
 
-The critical line is `readRowPage(...)`. This function call reads a 4096-byte page from disk into memory. Because of the row-oriented layout, this page contains a series of full tuples. The subsequent loop iterates through these in-memory tuples, checks the `FILTER_COLUMN`, and, if the condition passes, adds the value from the `AGGREGATE_COLUMN` to a running total.
+[`queryColumnarStorage`](#ch15-querycolumnarstorage-177-206) reads all of file 2. It need read a page of file 3 only if at least one row on the corresponding page of file 2 passed the test. The program counts logical page reads. A second read of a file page need not cause a second device transfer.
 
-The performance trap is subtle but severe. To access the two columns it actually needs, the query is forced to load all `NUM_COLS` columns for every single row in the table. In our experiment, where `NUM_COLS` is 8, this means that for every row processed, 6 columns' worth of data are read from disk only to be immediately ignored. The disk-to-memory bandwidth is saturated with useless data.
-
-Now, consider the columnar approach in `queryColumnarStorage`. The function begins not by opening one file, but by opening the two specific files it needs: one for the filter column and one for the aggregate column ([lines 178-179](#ch15-querycolumnarstorage-177-206)).
-
-From the very start, the query engine has avoided any interaction with the other six column files. The I/O operations that follow will only touch the data relevant to the query. The function proceeds by first scanning the `filterFile` to identify which rows satisfy the predicate. Then, it uses the positions of those matching rows to fetch the corresponding values from the `aggregateFile`. We will examine the mechanics of this two-phase process in the next subsection, but for now, the key takeaway is that only the data from `FILTER_COLUMN` and `AGGREGATE_COLUMN` is ever read from disk.
-
-The [`main` (lines 266-269)](#ch15-main-228-272) function of the experiment quantifies this difference by tracking the number of pages read by each query. The results are stark.
-
-Let's perform a back-of-the-envelope calculation to predict what these numbers should be. We can use the constants defined in the BuzzDB experiment:
+The constants for this experiment are as follows.
 
 | Constant | Value | Description |
 | :--- | :--- | :--- |
-| `PAGE_SIZE` | 4096 bytes | The size of a single disk I/O operation. |
+| `PAGE_SIZE` | 4096 bytes | Bytes per file page. |
 | `NUM_COLS` | 8 | The number of columns in our logical table. |
 | `sizeof(int)` | 4 bytes | The size of each column value. |
-| `NUM_ROWS` | 1,000,000 | The total number of rows in the table. |
+| `NUM_ROWS` | 500,000 | Rows in `z-columnar.cpp`. |
 
-**Row Store I/O Calculation:**
-1.  **Size of one row:** `NUM_COLS * sizeof(int)` = 8 * 4 = 32 bytes.
-2.  **Rows per page:** `PAGE_SIZE / size of one row` = 4096 / 32 = 128 rows.
-3.  **Total pages for the table:** `NUM_ROWS / rows per page` = 1,000,000 / 128 = 7,812.5. Since we must read whole pages, this rounds up to **7,813 pages**.
+A row occupies 32 bytes. Thus 128 rows fit on a page. The first 3,906 pages contain 499,968 rows. The remaining 32 rows require one more page. The row scan reads **3,907 pages**.
 
-The `queryRowStorage` function must scan the entire table to find the qualifying rows, so it will read all 7,813 pages.
+A column page holds 1,024 integers. The scan of the filter column costs **489 pages**. Let `m` be the number of distinct page numbers containing a match. The cost of the column scan is `489 + m`, between 489 and 978 pages.
 
-**Column Store I/O Calculation:**
-1.  **Integers per page:** `PAGE_SIZE / sizeof(int)` = 4096 / 4 = 1,024 integers.
-2.  **Pages per column file:** `NUM_ROWS / integers per page` = 1,000,000 / 1,024 = 976.56. This rounds up to **977 pages** for each column file.
-3.  **Total pages read:** The query reads the entire filter column (977 pages) and the entire aggregate column (977 pages). The total is `977 + 977` = **1,954 pages**.
+Suppose that only rows 1023 and 1024 qualify. The first is the last row on column page 0. The second is the first row on page 1.
 
-The calculation predicts that the column store will perform `1954 / 7813 ≈ 0.25` times the I/O of the row store. This makes perfect sense: the query needs 2 out of 8 columns, so it should only need to read 2/8ths (or 25%) of the data. When you run the BuzzDB experiment, the reported `pagesRead` counts will closely match these calculated values, providing concrete proof of the columnar I/O advantage. This reduction in I/O is the primary reason column stores can outperform row stores by orders of magnitude on analytical workloads.
+```columns pages 3
+Rows 1023 through 1024 qualify out of 500000
+File | Capacity per page | Pages read
+Row file | 128 rows | 3907
+Filter | 1024 integers | 489
+Measure | 1024 integers | [2]
+Row layout: 3907 pages
+Column layout: 491 pages
+```
 
-### Late Materialization: Rebuilding Tuples on Demand
+Suppose that row 1025 qualifies in place of row 1023. The first match is now 1024 and the last is 1025. Both lie on page 1. We still have two terms to add, but we read only one measure page. The cost falls from 491 pages to 490.
 
-The I/O savings of the columnar approach are clear, but they introduce a new challenge. Once the data is shredded into separate column files, how does the query engine connect a value in the filter column to its corresponding value in the aggregate column? The `queryColumnarStorage` function demonstrates a powerful technique used by modern analytical engines to solve this problem: **late materialization**.
+> #### True or false?
+>
+> In `z-columnar.cpp` a page of the sum column can go unread even though the corresponding page of the filter column was read.
+>
+> **True.** If none of the filter values exceeds 80, the sum needs no value from the corresponding page.
 
-The term "materialization" refers to the process of reconstructing a full tuple from its separate column values. "Late" simply means that we postpone this reconstruction as long as possible—or, in many cases, avoid it entirely. Instead of rebuilding rows, the engine works with columns as vectors and passes positional information between processing stages.
+### Late materialization
 
-Let's trace the execution of `queryColumnarStorage` to see this in action. The query operates in two distinct phases.
+**Late materialization** postpones the assembly of a row until an operation requires it. This particular query never requires the row. A list of positions suffices.
 
 **Phase 1: Filtering and Collecting Offsets**
 
-The first phase (lines 184-192) is responsible for scanning the filter column and identifying the rows that match the predicate (see [`queryColumnarStorage`, lines 181-189](#ch15-querycolumnarstorage-177-206)).
-
-As the code iterates through the pages of the `filterFile`, it checks each value against `FILTER_THRESHOLD`. When a value passes the test, the engine does *not* immediately jump to the `aggregateFile` to fetch the corresponding value. Doing so would result in a series of small, random disk reads, which is extremely inefficient.
-
-Instead, it records the *position* of the qualifying value. This position is stored in a `pageOffsetMap`. The map's key is the index of the page where the value was found, and the value is a list of offsets *within that page*. For example, an entry `pageOffsetMap[10] = {5, 83, 250}` signifies that on the 10th page of the filter column, the values at the 5th, 83rd, and 250th positions met the filter criteria. This map efficiently encodes the locations of all rows we care about for the rest of the query.
+For each qualifying position the [first loop](#ch15-querycolumnarstorage-177-206) enters the offset within the page in `pageOffsetMap` under the page number. For the preceding example the two entries are `0: [1023]` and `1: [0]`.
 
 **Phase 2: Fetching and Aggregating**
 
-Only after the entire filter column has been scanned and the `pageOffsetMap` is fully populated does the second phase begin. This phase (lines 195-200) is responsible for fetching the necessary values from the aggregate column and computing the final sum (see [`queryColumnarStorage`, lines 195-198](#ch15-querycolumnarstorage-177-206)).
+The second loop reads each listed page of the aggregate column once. An entry `10: [5, 83, 250]` calls for one read of page 10 and three additions. File order is immaterial to the sum. It can matter to the running time.
 
-The code now iterates through the `pageOffsetMap`. For each entry, it performs two steps:
-1.  It reads the required page from the `aggregateFile`. For the map entry `[10, {5, 83, 250}]`, it seeks to and reads the 10th page of the aggregate column's data.
-2.  It then iterates through the stored offsets (`{5, 83, 250}`) and uses them as indices to access the values from the `aggregatePage` that was just loaded into memory, adding them to the `sum`.
+The same offsets work because both columns contain four-byte integers in the same row order. If one column contained eight-byte integers, the row number would still identify the value, but we would have to compute a new page number and offset.
 
-This strategy is remarkably effective. At no point did we ever reconstruct a tuple. We never created an in-memory object that held both the `filter_column` value and the `aggregate_column` value together. The query was processed by operating on compressed, homogeneous vectors of data (the column pages) and passing only lightweight positional information between the filtering and aggregation stages. This not only saves I/O but also makes excellent use of the CPU cache, as the core logic consists of tight loops over contiguous arrays of the same data type. This "vectorized" processing model is a key component of high-performance analytical execution.
+### The cost of retrieving a complete record
 
-### The Other Side of the Coin: When Column Stores are Slow
-
-Given their decisive advantage in analytical queries, it's natural to ask why row stores still exist at all. The answer is that the same physical layout that makes column stores fast for reading a few columns makes them slow for operations that need to access an entire row. The choice of storage architecture is a fundamental trade-off, optimized for a specific workload.
+Given their decisive advantage in analytical queries, it's natural to ask why row stores still exist at all. The answer is that the same physical layout that makes column stores fast for reading a few columns makes them slow for operations that need to access an entire row. The choice of storage architecture is a trade-off, optimized for a specific workload.
 
 **Full Tuple Reconstruction**
 
@@ -439,21 +381,17 @@ This fundamental trade-off explains the divergence in the database market. Syste
 
 #### Check Your Understanding
 
-1.  **I/O Calculation:** Suppose our experimental table has 12 columns of 4-byte integers, a page size of 4096 bytes, and 2,000,000 rows. An analytical query needs to scan one column for a filter and sum the values of two other columns. Calculate the total pages read for this query on a row store versus a column store. What is the approximate I/O savings percentage?
+1. **I/O Calculation:** Suppose our experimental table has 12 columns of 4-byte integers, a page size of 4096 bytes, and 2,000,000 rows. An analytical query needs to scan one column for a filter and sum the values of two other columns. Calculate the total pages read for this query on a row store versus a column store. What is the approximate I/O savings percentage?
 
-2.  **Write Path Analysis:** Describe the sequence of file I/O operations (reads and writes) required to execute `INSERT INTO table (col1, ..., col8) VALUES (v1, ..., v8);` on BuzzDB's `row_storage.dat` file versus its eight `column_storage_N.dat` files. Which approach involves more distinct I/O calls?
+2. **Write Path Analysis:** Describe the sequence of file I/O operations (reads and writes) required to execute `INSERT INTO table (col1, ..., col8) VALUES (v1, ..., v8);` on BuzzDB's `row_storage.dat` file versus its eight `column_storage_N.dat` files. Which approach involves more distinct I/O calls?
 
-3.  **Design Challenge:** The `queryColumnarStorage` function builds a `pageOffsetMap` in memory to store the positions of rows that pass the filter. If the filter is not very selective (e.g., 95% of rows match), this map could become very large, potentially consuming more memory than the column data itself. How might a real-world database system mitigate this problem? (Hint: Think about what you would do if the map becomes too large to hold in memory. Is there an alternative to storing offsets?)
+3. **Design Challenge:** The `queryColumnarStorage` function builds a `pageOffsetMap` in memory to store the positions of rows that pass the filter. If the filter is not very selective (e.g., 95% of rows match), this map could become large, potentially consuming more memory than the column data itself. How might a real-world database system mitigate this problem? (Hint: Think about what you would do if the map becomes too large to hold in memory. Is there an alternative to storing offsets?)
 
-## The Compression Advantage
+## Compression of a column
 
-In the last section, we saw the foundational benefit of a column-oriented layout: by storing all values for a single column together, an analytical query can read only the data it needs, dramatically reducing the amount of I/O required. A query that sums a single `total_amount` column in a billion-row table no longer needs to read the `customer_name`, `order_date`, or `shipping_address` for every single row. This selective reading is a game-changing optimization, but it is only the first of two major performance advantages that columnar storage unlocks.
+A column containing integers from 0 through 7 can be represented with three bits per entry. A column of order numbers may require many more bits per entry, yet if the numbers are consecutive, we need store only the first and the count. Both columns have the same type.
 
-The second advantage is compression. While data compression is a familiar concept used in everything from ZIP files to streaming video, it takes on a new level of power inside a database. The reason is simple: effective compression relies on finding and exploiting patterns in data. A traditional row-oriented database, which stores tuples like `(101, 'Alice', '2023-10-26', 19.99)`, presents a messy, heterogeneous stream of data to a compression algorithm. An integer is followed by a string, which is followed by a date, which is followed by a floating-point number. It is difficult for any general-purpose algorithm to find a repeating pattern in this jumble of different data types.
-
-A column store, however, presents a much more inviting target. By grouping all values of a single column together, it creates long, homogeneous runs of data of the same type. A column of dates contains only dates. A column of integers contains only integers. This homogeneity makes patterns leap out. Are the values always increasing by a small amount? Are there only a few distinct values that repeat over and over? Do all the values fall within a very narrow numerical range? A columnar layout makes these patterns visible, and specialized compression algorithms can exploit them to achieve compression ratios that are unthinkable in a row-oriented system. This doesn't just save disk space; it directly translates to faster queries. If a 10 GB column can be compressed down to 1 GB, the database now only needs to read one-tenth of the data from disk, resulting in a proportional speedup in the I/O-bound phase of query execution.
-
-Source excerpts:
+The choice of a **compression** method therefore depends on what we know about the values and their order. The choice also depends on the operation. A representation convenient for summing a column may be inconvenient for looking up its 500,000th entry.
 
 #### `storeCompressedColumnar` in `z-columnar-compression.cpp:169-216` <a id="ch15-storecompressedcolumnar-169-216"></a>
 
@@ -570,34 +508,35 @@ Executes a query over the compressed columnar data, showing the logic required t
 295	}
 ```
 
-In BuzzDB, we can see this principle in action. The system doesn't just store columns contiguously; it applies specialized compression techniques tailored to the properties of the data within those columns. Let's explore two of these techniques, delta encoding and bit-packing, to see how a column store turns data homogeneity into a powerful performance multiplier.
+In BuzzDB, we can see this principle in action. The system doesn't just store columns contiguously; it applies specialized compression techniques tailored to the properties of the data within those columns. Explore two of these techniques, delta encoding and bit-packing, to see how a column store turns data homogeneity into a powerful performance multiplier.
 
-### Case Study 1: Delta Encoding for Sorted Data
+### Delta encoding
 
-Imagine a table that records sensor readings every few seconds. One of its columns is a timestamp, likely stored as a large integer representing the number of nanoseconds since a fixed point in time (the "Unix epoch"). A typical timestamp might look like `1672531200000000000`. Storing billions of these 64-bit integers directly can consume a vast amount of space. However, if the data is loaded in chronological order, as is common for sensor data, the timestamps will be sorted. This reveals a crucial pattern: the difference, or *delta*, between any two consecutive timestamps is likely to be a very small number.
+Consider four observations made at times 1672531200, 1672531202, 1672531203 and 1672531207, measured in seconds. Subtract each time from its successor. The differences are 2, 1 and 4. To recover the times we also require one absolute time.
 
-Instead of storing each massive timestamp, we can store the first timestamp in full and then store only the small deltas for every subsequent value. This is the core idea behind delta encoding.
+```columns delta 4
+One base and three time differences
+Seconds | 1672531200 | 1672531202 | 1672531203 | 1672531207
+Stored | Base | [2] | [1] | [4]
+BuzzDB integers: 16 bytes
+Packed gaps: 6 bytes
+```
 
-Consider a short sequence of four timestamps:
-`[1672531200, 1672531202, 1672531203, 1672531207]`
+Given the base 1672531200, we recover the last time by adding 2, 1 and 4. To recover just the last time we still have to account for all three differences. A second base part way down a long column can save additions.
 
-Storing these as standard 32-bit integers would require 16 bytes. With delta encoding, we transform the sequence:
-1.  The first value is stored as the base: `1672531200`
-2.  The second value is `1672531202 - 1672531200 = 2`
-3.  The third value is `1672531203 - 1672531202 = 1`
-4.  The fourth value is `1672531207 - 1672531203 = 4`
+In [`storeCompressedColumnar`](#ch15-storecompressedcolumnar-169-216), `std::transform` subtracts the vector starting at `timestamps.begin()` from the one starting at `timestamps.begin() + 1`, element by element. The procedure stores the first timestamp in `deltaTimestamps[0]` and writes each entry as an `int`. The four entries still occupy 16 bytes.
 
-The delta-encoded representation is `[1672531200, 2, 1, 4]`. While the first value is still large, the subsequent deltas are tiny. These small integers can be stored using far fewer than 32 or 64 bits, leading to significant space savings. To reconstruct the original data, one simply starts with the base value and successively adds each delta.
+If the times are nondecreasing, the differences are unsigned. Three bits suffice for any integer from 0 through 7. Packing the three differences would take nine bits, hence two bytes, in addition to the four-byte base. This gives six bytes before metadata. The program packs the temperatures, not these differences.
 
-BuzzDB implements this exact strategy in its `storeCompressedColumnar` function. When writing a table containing timestamp and temperature data, it first separates the data into two column vectors, `timestamps` and `temperatures`. It then applies delta encoding to the [`timestamps` (lines 176-192)](#ch15-storecompressedcolumnar-169-216) vector.
+> #### True or false?
+>
+> For a base of 100 and successive differences 3, 2 and 7, the fourth value is 107.
+>
+> **False.** The last difference is relative to the third value. The sequence is 100, 103, 105, 112.
 
-The logic begins by creating a new vector, `deltaTimestamps`, to hold the compressed data. The heart of the operation is the call to `std::transform`. This is a powerful function from the C++ standard library that applies a given operation to a range of elements. Here, it is configured to walk through the `timestamps` vector, starting from the second element (`timestamps.begin() + 1`). For each `current` timestamp it visits, it also looks at the `previous` one (`timestamps.begin()` provides the corresponding previous element). The provided lambda function, `[](int current, int previous) { return current - previous; }`, computes the difference and stores the result in the `deltaTimestamps` vector.
+### Bit packing
 
-Finally, the code explicitly sets the first element of `deltaTimestamps` to be the first raw timestamp from the original data. This is the crucial base value from which all other timestamps will be reconstructed during a query. The resulting `deltaTimestamps` vector, containing one large base value followed by many small deltas, is then written to the file `delta_encoded_timestamps.dat`. This technique is highly effective for any column of sorted or nearly-sorted numerical data, such as primary keys, event times, or version numbers.
-
-### Case Study 2: Bit-Packing for Small-Range Integers
-
-Delta encoding is a powerful tool because it transforms a sequence of large, similar numbers into a sequence of small numbers. This naturally leads to the next question: what is the most efficient way to store these small numbers? A standard `int` type in C++ typically occupies 32 bits (4 bytes) of memory, regardless of the value it holds. Storing the number `5` takes just as much space as storing `2,000,000,000`. When we have millions of values that we know will fit into a much smaller range—say, 0 to 15—using a full 32-bit integer for each one is incredibly wasteful. The range 0-15 can be represented with only 4 bits, since 2⁴ = 16.
+Delta encoding is a tool because it transforms a sequence of large, similar numbers into a sequence of small numbers. This naturally leads to the next question: what is the most efficient way to store these small numbers? A standard `int` type in C++ typically occupies 32 bits (4 bytes) of memory, regardless of the value it holds. Storing the number `5` takes just as much space as storing `2,000,000,000`. When we have millions of values that we know will fit into a much smaller range—say, 0 to 15—using a full 32-bit integer for each one is incredibly wasteful. The range 0-15 can be represented with only 4 bits, since 2⁴ = 16.
 
 This is where **bit-packing** comes in. It is a compression technique that stores integers using the minimum number of bits required for their range, packing multiple values together into a single byte or word. If we need 4 bits per value, we can pack two values into a single 8-bit byte. If we need 5 bits per value, we can pack 6 values into a 32-bit integer with 2 bits to spare.
 
@@ -605,35 +544,42 @@ BuzzDB uses bit-packing for its `temperatures` column. The first step, however, 
 
 If the minimum temperature is 68, the values `[68, 69, 72, 70]` become `[0, 1, 4, 2]`. These adjusted, zero-based values are now perfect candidates for bit-packing. The system then calls the [`bitPack` (line 212)](#ch15-storecompressedcolumnar-169-216) utility function to perform the compression.
 
-Let's examine the `bitPack` function to understand how this works at the lowest level. The function takes a vector of integers and the desired `bitWidth` (e.g., 4 bits for our temperature data). Its goal is to produce a compact [`std::vector<uint8_t>` (lines 149-164)](#ch15-bitpack-149-164)—a byte array.
+Consider the `bitPack` function to understand how this works at the lowest level. The function takes a vector of integers and the desired `bitWidth` (e.g., 4 bits for our temperature data). Its goal is to produce a compact [`std::vector<uint8_t>` (lines 149-164)](#ch15-bitpack-149-164)—a byte array.
 
-The logic iterates through each `value` to be packed. For each value, it iterates from `b = 0` to `bitWidth - 1`, examining each of the bits that make up the value. The core of the function is the `if` statement on line 157. Let's trace it with an example. Suppose we are packing the adjusted temperatures `[5, 9]` with a `bitWidth` of 4.
+The logic iterates through each `value` to be packed. For each value, it iterates from `b = 0` to `bitWidth - 1`, examining each of the bits that make up the value. The core of the function is the `if` statement on line 157. Trace it with an example. Suppose we are packing the adjusted temperatures `[5, 9]` with a `bitWidth` of 4.
 
-*   **Value 1: `5`** (binary `0101`)
-    *   The outer loop starts with `value = 5`. `bitPos` is 0.
-    *   The inner loop checks the bits of `5`:
+* **Value 1: `5`** (binary `0101`)
+    * The outer loop starts with `value = 5`. `bitPos` is 0.
+    * The inner loop checks the bits of `5`:
         *   `b=0`: The 0th bit is 1. The code calculates the target position: `packedData[0 / 8]` (the first byte) and the target bit `0 % 8` (the 0th bit). It sets this bit. `packedData[0]` is now `00000001`. `bitPos` becomes 1.
         *   `b=1`: The 1st bit is 0. Nothing happens. `bitPos` becomes 2.
         *   `b=2`: The 2nd bit is 1. The code sets the 2nd bit of `packedData[0]`. `packedData[0]` is now `00000101`. `bitPos` becomes 3.
         *   `b=3`: The 3rd bit is 0. Nothing happens. `bitPos` becomes 4.
-*   **Value 2: `9`** (binary `1001`)
-    *   The outer loop continues with `value = 9`. `bitPos` is now 4.
-    *   The inner loop checks the bits of `9`:
+* **Value 2: `9`** (binary `1001`)
+    * The outer loop continues with `value = 9`. `bitPos` is now 4.
+    * The inner loop checks the bits of `9`:
         *   `b=0`: The 0th bit is 1. The target is `packedData[4 / 8]` (still the first byte) and bit `4 % 8` (the 4th bit). `packedData[0]` becomes `00010101`. `bitPos` becomes 5.
         *   `b=1`: The 1st bit is 0. Nothing happens. `bitPos` becomes 6.
         *   `b=2`: The 2nd bit is 0. Nothing happens. `bitPos` becomes 7.
         *   `b=3`: The 3rd bit is 1. The target is bit `7 % 8` (the 7th bit). `packedData[0]` becomes `10010101`. `bitPos` becomes 8.
 
-After processing two values, we have successfully packed them into a single byte, `10010101`.
+The low four bits represent 5 and the high four represent 9. Reading the byte as an unsigned integer gives `5 + 16 * 9 = 149`.
+
+```columns bits 2
+bitPack(5, 9) at four bits per value
+Bit | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0
+Input | 9 | 9 | 9 | 9 | 5 | 5 | 5 | 5
+Output | [1] | [0] | [0] | [1] | +0 | +1 | +0 | +1
+```
 
 | Decimal Value | 4-bit Binary | Packing Operation | Resulting Byte (`packedData[0]`) |
 | :--- | :--- | :--- | :--- |
 | 5 | `0101` | Bits 0-3 are set according to `0101` | `00000101` |
 | 9 | `1001` | Bits 4-7 are set according to `1001` | `10010101` |
 
-Two integers that would have consumed 8 bytes in their standard representation now occupy just a single byte—an 8x reduction in space. This is the power of combining a columnar layout with a compression scheme tailored to the data's properties.
+The two four-byte integers now occupy one byte, provided the reader already knows the width. A fifth bit in either input would be discarded by this call to `bitPack`.
 
-### Querying Compressed Data
+### Operations on compressed values
 
 Storing data in a compressed format is only useful if we can query it efficiently. A naive approach might be to decompress an entire column into memory before a query can even begin. This would negate much of the I/O savings, as we would still be processing the full, uncompressed data volume. A well-designed columnar engine integrates decompression directly into the query pipeline, a strategy sometimes called "late materialization." Values are decompressed on the fly, just before they are needed by a query operator.
 
@@ -653,7 +599,7 @@ The inner loop reconstructs an integer one bit at a time and adds back `globalMi
 
 Keep the remainder, `startBitPos % 8`, and add it to each buffer-relative bit index. We also need to read enough bytes: from `startBitPos / 8` up to, but not including, `(endBitPos + 7) / 8`, using integer division. Even a single six-bit reading can straddle two bytes.
 
-### A Look at Other Techniques
+### Other representations
 
 Delta encoding and bit-packing are powerful, but they are just two of many compression schemes used in modern analytical databases. A mature system will often analyze each column and choose the most effective scheme automatically. Two other common and highly effective techniques are Run-Length Encoding and Dictionary Encoding.
 
@@ -661,7 +607,7 @@ Delta encoding and bit-packing are powerful, but they are just two of many compr
 
 **Dictionary Encoding** is one of the most versatile and widely used techniques. It is best for columns that have a limited number of unique values (low "cardinality"), but where the values themselves are large, such as strings. The system builds a dictionary of all unique values in the column. It then replaces each value in the column with the small integer ID that corresponds to its entry in the dictionary. For a `Country` column, the data `['USA', 'Canada', 'Mexico', 'USA']` might be encoded as `[0, 1, 2, 0]`, with a separate dictionary mapping `0` to `'USA'`, `1` to `'Canada'`, and so on. This column of small integers can then be further compressed using a technique like bit-packing.
 
-The choice of compression scheme is a critical design decision in a columnar database, as it directly impacts both storage footprint and query performance. The right choice depends entirely on the statistical properties of the data within a specific column.
+The choice of compression scheme is a design decision in a columnar database, as it directly impacts both storage footprint and query performance. The right choice depends entirely on the statistical properties of the data within a specific column.
 
 > #### Check Your Understanding
 >
@@ -671,15 +617,11 @@ The choice of compression scheme is a critical design decision in a columnar dat
 > 2.  A `Status` column with three possible values ('ACTIVE', 'INACTIVE', 'PENDING'). The table is sorted by `Status`, so all 'ACTIVE' rows appear first, followed by all 'INACTIVE' rows, etc.
 > 3.  A `StockPrice` column, stored as an integer number of cents, for a single stock ticker over time. The price is recorded every second and typically changes by only a few cents between recordings.
 
-## From I/O to CPU: Vectorized Execution and SIMD
+## Batches and SIMD instructions
 
-In the last section, we saw the foundational benefit of a column-oriented layout: by storing all values for a single column together, an analytical query can read only the data it needs, dramatically reducing the amount of I/O required. A query that sums a single `total_amount` column in a billion-row table no longer needs to read the `customer_name`, `order_date`, or `shipping_address` for every single row. This selective reading, especially when combined with compression, is a game-changing optimization. It can reduce the data read from disk by orders of magnitude, turning queries that once took hours into queries that take minutes or seconds.
+Suppose the required columns are already in memory. There is still the cost of requesting, testing and adding the values. We can reduce the number of requests by passing a batch of values in each call. We can reduce the number of comparison instructions by comparing several values in one instruction.
 
-But what happens when you make one part of a system one hundred times faster? The next-slowest part becomes the new bottleneck. By solving the I/O problem so effectively, columnar systems shine a harsh spotlight on the next major performance hurdle: the CPU. When data can be fetched from disk and decompressed into memory with breathtaking speed, the cost of actually processing that data—of iterating through it, applying filters, and performing aggregations—becomes the dominant factor in query execution time.
-
-Traditional database systems, often designed for row-oriented transactional workloads, typically process data using an *iterator model*. In this model, also known as the Volcano or pipeline model, each operator in a query plan (like a filter, a join, or an aggregation) has a `GetNext()` method. The top-level operator calls `GetNext()` on its child, which in turn calls `GetNext()` on its own child, and so on, all the way down to the table scan at the bottom. A single tuple is pulled up through this pipeline, processed at each stage, and finally contributes to the result. Then the process repeats for the next tuple.
-
-Source excerpts:
+These are separate proposals. A program can process a batch with an ordinary scalar loop. Conversely, a scan that returns one answer at a time can use SIMD instructions to find its next several answers.
 
 #### `queryAverageTemperatureSIMD, queryAverageTemperatureNonSIMD` in `z-simd-simple.cpp:42-94` <a id="ch15-queryaveragetemperaturesimd-quer-42-94"></a>
 
@@ -861,11 +803,11 @@ A more advanced example showing how SIMD can be used to accelerate a filter pred
 748	        }
 ```
 
-While elegant and easy to implement, this one-tuple-at-a-time approach is profoundly inefficient for analytical queries that process millions or billions of rows. For every single tuple, the system incurs the overhead of a virtual function call for each operator in the plan. This constant jumping between different pieces of code wreaks havoc on the CPU's instruction cache and branch predictor. Furthermore, the CPU is only ever operating on a tiny amount of data at once, preventing it from using its most powerful features. It's the equivalent of a factory assembly line where each worker handles a single screw, passes it to the next person, and then waits for the next screw to arrive. The overhead of communication and context switching dwarfs the actual work being done. Having conquered the I/O bottleneck, we now face a new challenge: the "death by a thousand cuts" from CPU inefficiency.
+Suppose a comparison takes less time than the sequence of calls required to deliver its operands. Making the comparison faster will do little good. It is worth asking how many values we can deliver in one call.
 
-### Beyond One Tuple at a Time: Vectorized Processing
+### Vectorized operators
 
-To overcome the CPU bottleneck, modern analytical databases discard the one-tuple-at-a-time model in favor of a *vectorized* or *batch-oriented* processing model. The core idea is simple but powerful: instead of operators calling `GetNext()` to retrieve a single tuple, they retrieve a *batch* of values at a time. This batch, typically a few hundred to a few thousand values, is often called a "vector."
+In **vectorized execution** the argument or result of an operator can be a batch of several hundred or several thousand values. The batch is often called a vector. Its length need have no relation to the number of values that fit in a machine register.
 
 By changing the fundamental unit of processing from a single value to a vector of values, the entire dynamic of query execution shifts. An operator, such as a filter, can now be implemented as a tight loop that iterates over the input vector, applies its logic, and produces an output vector. The overhead of function calls is now amortized over the entire batch. If a batch contains 1,024 values, we pay the cost of a single function call to process all 1,024 values, rather than 1,024 separate calls.
 
@@ -873,71 +815,69 @@ This has two immediate and significant benefits. First, the tight loop over a co
 
 Second, and perhaps more importantly, organizing data into vectors unlocks the ability to use a processor's most powerful parallel execution capabilities. Modern CPUs are not limited to performing an operation on a single piece of data at a time. They contain special hardware and instructions designed to perform the same operation on multiple pieces of data simultaneously. This is the principle of SIMD.
 
-### Unlocking Hardware Parallelism: SIMD
+### Several comparisons per instruction
 
-SIMD stands for **Single Instruction, Multiple Data**. It's a form of data-level parallelism where a single CPU instruction can operate on a "vector" of multiple data points held in a wide hardware register. Instead of loading one integer, adding another integer to it, and storing the result, a CPU with SIMD capabilities can load a vector of, say, four integers, add another vector of four integers to it, and store the resulting vector of four sums—all in a single instruction.
+A single instruction can add two vectors of four 32-bit integers. It adds corresponding entries, not the four entries of either vector to one another. A comparison likewise gives four answers. This is **single instruction, multiple data** (SIMD).
 
-Let's visualize the difference. A traditional scalar addition works like this:
+For a temperature report we require the sum and count of the readings whose timestamps lie in an interval. Four comparisons can establish four lower bounds at once. A second instruction tests all four upper bounds. The difficulty concerns the use of their results.
 
+In `z-simd-simple.cpp` two procedures compute an average temperature for observations in a specified time interval. [`queryAverageTemperatureNonSIMD` (lines 84-93)](#ch15-queryaveragetemperaturesimd-quer-42-94) examines the observations one at a time.
+
+[`queryAverageTemperatureSIMD` (lines 48-63)](#ch15-queryaveragetemperaturesimd-quer-42-94) advances `i` by four. Its ARM NEON operations have the following meanings:
+
+* `vld1q_s32(&data.timestamps[i])`: **Vector Load**. This instruction loads four consecutive 32-bit integers starting from the memory address `&data.timestamps[i]` into a 128-bit SIMD register named `ts_vec`.
+* `vdupq_n_s32(startTimestamp)`: **Vector Duplicate**. This creates a vector where all four lanes contain the same value, `startTimestamp`. This is necessary to compare each of the four timestamps in `ts_vec` against the same range boundary.
+* `vcgeq_s32(...)`: **Vector Compare Greater Than or Equal**. This instruction compares the four integers in `ts_vec` with the four integers in the duplicated start-timestamp vector. It doesn't return a single `true` or `false`. Instead, it returns a *mask* vector. For each lane where the condition is true, all bits in that lane of the result vector are set to 1; otherwise, they are set to 0.
+* `vandq_u32(...)`: **Vector Bitwise AND**. This performs a bitwise AND on the two masks generated by the `>= startTimestamp` and `<= endTimestamp` comparisons. The final `in_range_mask` has its lanes set to all 1s only for timestamps that satisfy *both* conditions.
+* `vaddq_f32(...)`: **Vector Add**. This performs a parallel addition of the four floating-point values in two vectors.
+
+Let the timestamps be 1 through 6 and the corresponding temperatures 10 through 60 in steps of ten. Include times 2 through 5. The first four tests give false, true, true, true. With lane zero at the right, the four selection bits are `1110`.
+
+```columns lanes 3
+Time interval [2, 5]
+Position | Lane 0 | Lane 1 | Lane 2 | Lane 3 | Tail | Tail
+Time | 1 | 2 | 3 | 4 | 5 | 6
+Reading | 10 | 20 | 30 | 40 | 50 | 60
+At least 2 | 0 | 1 | 1 | 1 | - | -
+At most 5 | 1 | 1 | 1 | 1 | - | -
+Selected | No | +20 | +30 | +40 | - | -
+Average | Equal weights | 30 | BuzzDB | [30]
 ```
-Scalar Add (one operation per pair):
-  Register A: [ 10 ]
-  Register B: [ 50 ]
-  Instruction: ADD A, B
-  Result in A: [ 60 ]
+
+The instruction `vcvtq_f32_u32` converts a true lane as an unsigned integer. Its 32 one bits represent 4,294,967,295. The nearest single-precision number is `2^32`. Thus the procedure adds `90 * 2^32` to the sum and `3 * 2^32` to the count. The quotient is 30. A test of these four observations alone would disclose no error.
+
+```columns lanes 4
+Time interval [2, 5]
+Position | Lane 0 | Lane 1 | Lane 2 | Lane 3 | Tail | Tail
+Time | 1 | 2 | 3 | 4 | 5 | 6
+Reading | 10 | 20 | 30 | 40 | 50 | 60
+At least 2 | 0 | 1 | 1 | 1 | 1 | 1
+At most 5 | 1 | 1 | 1 | 1 | 1 | 0
+Selected | No | +20 | +30 | +40 | [50] | No
+Average | Equal weights | 35 | BuzzDB | [30]
 ```
 
-A SIMD addition, using a 128-bit register that can hold four 32-bit integers, performs four additions at once:
+The scalar loop adds 50 to the sum and one to the count. At these magnitudes neither addition changes the single-precision result. The procedure still returns 30. Giving each observation equal weight gives `(90 + 50) / 4 = 35`.
 
-```
-SIMD Add (one operation for all four pairs):
-  Vector Register A: [ 10 | 20 | 30 | 40 ]
-  Vector Register B: [ 50 | 60 | 70 | 80 ]
-  Instruction: VADD A, B
-  Result in Vector A: [ 60 | 80 | 100 | 120 ]
-```
+One correction is to use the mask to select the temperature or zero, and shift each unsigned mask lane right by 31 bits before counting it. Then the vector and scalar loops give a match the same weight.
 
-This is not a theoretical speedup; it's a concrete hardware feature available in virtually all modern processors, from mobile phones (ARM NEON) to laptops and servers (Intel/AMD SSE and AVX). For the data-intensive loops found in analytical queries—applying a filter to millions of values, summing a column, or multiplying two columns—SIMD can provide a nearly 4x, 8x, or even 16x performance boost, depending on the width of the SIMD registers and the data types involved.
-
-The columnar data layout is a perfect match for SIMD. Because all values for a column are stored contiguously in memory, they can be efficiently loaded into these wide SIMD registers. A row store, in contrast, would require an expensive "gather" operation to collect values from disparate rows before they could be processed with SIMD, often negating the performance benefit.
-
-BuzzDB provides a clear, isolated example of this principle in `z-simd-simple.cpp`. The file contains two functions that perform the same task: calculating the average temperature from a sensor data array for timestamps within a given range. The first, [`queryAverageTemperatureNonSIMD` (lines 84-93)](#ch15-queryaveragetemperaturesimd-quer-42-94), is a straightforward scalar implementation.
-
-This is a classic C++ loop. It iterates one element at a time, performs two comparisons, and conditionally performs an addition and an increment. Now, let's examine the SIMD version, [`queryAverageTemperatureSIMD` (lines 48-63)](#ch15-queryaveragetemperaturesimd-quer-42-94).
-
-This code looks more complex, but it's executing the same logic in parallel. The loop increment is `i += 4` because it processes four elements in each iteration. Let's break down the key operations, which use ARM NEON "intrinsics"—special functions that the compiler translates directly into single SIMD instructions:
-
-*   `vld1q_s32(&data.timestamps[i])`: **Vector Load**. This instruction loads four consecutive 32-bit integers starting from the memory address `&data.timestamps[i]` into a 128-bit SIMD register named `ts_vec`.
-*   `vdupq_n_s32(startTimestamp)`: **Vector Duplicate**. This creates a vector where all four lanes contain the same value, `startTimestamp`. This is necessary to compare each of the four timestamps in `ts_vec` against the same range boundary.
-*   `vcgeq_s32(...)`: **Vector Compare Greater Than or Equal**. This instruction compares the four integers in `ts_vec` with the four integers in the duplicated start-timestamp vector. It doesn't return a single `true` or `false`. Instead, it returns a *mask* vector. For each lane where the condition is true, all bits in that lane of the result vector are set to 1; otherwise, they are set to 0.
-*   `vandq_u32(...)`: **Vector Bitwise AND**. This performs a bitwise AND on the two masks generated by the `>= startTimestamp` and `<= endTimestamp` comparisons. The final `in_range_mask` has its lanes set to all 1s only for timestamps that satisfy *both* conditions.
-*   `vaddq_f32(...)`: **Vector Add**. This performs a parallel addition of the four floating-point values in two vectors.
-
-What number do we get when we convert a true lane to a float? Look at the last three letters of `vcvtq_f32_u32`. We're converting an *unsigned integer*. All 32 bits set gives us 4,294,967,295, which rounds to 4,294,967,296 in single precision. That's quite a weight to give one temperature reading.
-
-Here's how the mistake hides. Give the vector loop three matches, 20, 30, and 40. The horizontal add, `vaddvq_f32`, combines the lanes. Both the sum and the count carry the same enormous factor, so dividing gives us 30. So far, so good.
-
-Now extend the input from four rows to six. Suppose just one of the two leftover rows matches, with a temperature of 50. The scalar loop adds 50 to the sum and 1 to the count, without the factor. The vector contributions swamp both additions. We still get **30**, where the four matches give us `(20 + 30 + 40 + 50) / 4 = 35`.
-
-Use the mask to *select* the temperature or zero, and shift each unsigned mask lane right by 31 bits to count a match as one. Then the vector loop and its scalar tail are finally counting in the same units.
-
-### Putting It All Together: A SIMD-Accelerated Columnar Query
+### A query on contiguous columns
 
 We've seen how columnar storage reduces I/O and how SIMD accelerates CPU-bound loops. Now we can combine these concepts to see the full power of a modern analytical query engine. The function `queryCompressedColumnarWithSIMD` in `z-columnar-compression-simd.cpp` demonstrates this synergy.
 
 The function's goal is the same as before: compute an average temperature over a time range. However, it operates on the compressed columnar files we created in the previous section. The execution flow is a microcosm of a real analytical query:
 
-1.  **Prune Data (I/O Reduction)**: The code first reads the delta-encoded `timestamps` file to find the start and end *offsets* of the data relevant to the query's time range. It doesn't need to decompress all the timestamps; it can scan them quickly to identify the small slice of the temperature file it actually needs to read. This is the primary I/O optimization.
-2.  **Fetch and Decompress (Data Staging)**: It reads the relevant segment of the bit-packed `temperatures` file into a memory buffer.
-3.  **Process in Batches (Vectorized Execution with SIMD)**: The core logic now iterates over the relevant data, processing it in batches of four.
+1. **Prune Data (I/O Reduction)**: The code first reads the delta-encoded `timestamps` file to find the start and end *offsets* of the data relevant to the query's time range. It doesn't need to decompress all the timestamps; it can scan them quickly to identify the small slice of the temperature file it actually needs to read. This is the primary I/O optimization.
+2. **Fetch and Decompress (Data Staging)**: It reads the relevant segment of the bit-packed `temperatures` file into a memory buffer.
+3. **Process in Batches (Vectorized Execution with SIMD)**: The core logic now iterates over the relevant data, processing it in batches of four.
 
-Let's look closely at the main processing loop (see [`queryCompressedColumnarWithSIMD`, lines 349-369](#ch15-querycompressedcolumnarwithsimd-343-385)).
+Consider the main processing loop (see [`queryCompressedColumnarWithSIMD`, lines 349-369](#ch15-querycompressedcolumnarwithsimd-343-385)).
 
 Here the timestamp filter has already selected a slice of rows. We still need the bit offset within the first byte, just as in the scalar reader. And watch the last batch. If only two readings remain, the inner loop fills two slots, but the vector load reads four and `count` goes up by four. The other two slots may contain old values or may never have been initialized. Handle the tail separately, or zero the unused lanes and count only the readings we actually unpacked.
 
 Staging the decompressed data in batches lets the processor add several values at once. One more detail matters for long runs: adding a 32-bit partial sum to another 32-bit vector doesn't widen it. We need a sufficiently wide accumulator for the range and number of readings we're adding.
 
-How much could we save? Let's do the arithmetic with hypothetical times for the four strategies in `z-columnar-compression-simd.cpp`. These are numbers to reason with, not measurements from the program.
+How much could we save? Do the arithmetic with hypothetical times for the four strategies in `z-columnar-compression-simd.cpp`. These are numbers to reason with, not measurements from the program.
 
 | Storage & Execution Model | Example Time (s) | Speedup vs. Row-Store | Description |
 | ------------------------------------- | ---------------------- | --------------------- | ------------------------------------------------------------------------ |
@@ -954,25 +894,25 @@ In this example, `2.1 / 0.04 = 52.5`. To find out what the speedup is on your ma
 >
 > **Question:** How would you modify the main processing loop to take advantage of AVX-512? What would be the new value of `temps_per_loop`? What would be the expected performance impact on the CPU-bound portion of the query, and what factors might prevent you from achieving a perfect 4x speedup over the NEON version?
 
-### Vectorizing a Page Scan
+### A page scan with scattered keys
 
 The examples we've seen so far operate on simple, contiguous arrays in memory. In a real database system, data is stored on pages managed by a buffer pool. A vectorized operator must be able to process data directly from these pages. The function `filter_tuples_with_key_5_with_simd` from `z-simd-4.cpp` provides a more realistic look at how this works.
 
 This function scans all pages of a table to count how many tuples have a key equal to '5'. It iterates through each page in the buffer manager. Within each page, instead of processing one slot at a time, it processes slots in batches of 64 (see [`filter_tuples_with_key_5_with_simd`, lines 720-734](#ch15-filter-tuples-with-key-5-with-si-711-748)).
 
-This code demonstrates a crucial pattern in vectorized execution: **gather-process-scatter**.
+The example separates the cost of assembling the operands from that of comparing them.
 
-1.  **Gather**: The first inner loop is a "gather" phase. It iterates through 64 slots. For each slot, it calculates the memory offset of the key and copies that single byte into a contiguous temporary array, `keys`. This is necessary because the actual tuple data within the page is not necessarily laid out contiguously in the way SIMD instructions require. This step transforms the scattered data on the page into a dense, SIMD-friendly format.
-2.  **Process**: The next two loops perform the SIMD processing. Since a 128-bit NEON register can hold sixteen 8-bit keys, the 64-key buffer is processed using four SIMD vectors. The `vld1q_u8` instruction loads 16 keys at a time, and `vceqq_u8` (Vector Compare Equal) generates a result mask, just as we saw in the previous example.
-3.  **Scatter (or in this case, Count)**: The final loop inspects the mask vector to count the number of matches. In a more complex query, this step might be a "scatter," where it uses the mask to write qualifying tuple IDs to an output buffer.
+1. **Gather**: The first inner loop is a "gather" phase. It iterates through 64 slots. For each slot, it calculates the memory offset of the key and copies that single byte into a contiguous temporary array, `keys`. This is necessary because the actual tuple data within the page is not necessarily laid out contiguously in the way SIMD instructions require. This step transforms the scattered data on the page into a dense, SIMD-friendly format.
+2. **Process**: The next two loops perform the SIMD processing. Since a 128-bit NEON register can hold sixteen 8-bit keys, the 64-key buffer is processed using four SIMD vectors. The `vld1q_u8` instruction loads 16 keys at a time, and `vceqq_u8` (Vector Compare Equal) generates a result mask, just as we saw in the previous example.
+3. **Count**: The last loop counts matches in the mask. A scan required to return qualifying tuple identifiers would have to retain their positions as well.
 
 In the timing results, the gather loop deserves as much attention as the four vector comparisons. For every batch, the processor still has to find 64 scattered keys and copy them into `keys`. A column laid out that way to begin with saves us doing the gathering over and over.
 
-The shipping clerk has been waiting for us to finish this report. She has a correction to make to one order. Changing an address and adjusting the shipping charge may now touch two different pages, though as far as she's concerned it's a single correction.
+A report can ignore the shipping address. A correction to an order may have to change both the address and the charge. If we store them on separate pages, what is to prevent another program from seeing the corrected address and the old charge?
 
 ## Key Terms
 
-### How values line up
+### Correspondence between columns
 
 **Column store.** A layout that places values of the same attribute together. In [the column scan](#ch15-querycolumnarstorage-177-206) a position connects values belonging to the same row.
 
@@ -1013,20 +953,27 @@ Five successive timestamps are `1, 2, 3, 4, 5` and temperatures are `8, 12, 16, 
 1. Give the scalar sum, count, and average. Which row needs tail handling?
 2. Suppose true lanes are converted to unsigned magnitudes and then to floats, while a scalar tail increments the count by one. Why can a four-row test hide the error? Explain how to give all five rows the same weight.
 
+### Cumulative Problem: A selective sum
+
+The filter and amount columns each occupy eight pages with identical row boundaries. Exactly eight rows pass the filter. Each page holds at least eight values. Start cold and scan the filter once.
+
+1. Give two arrangements of the same rows for which the column program reads respectively the fewest and the most pages. Include the filter pages in the count.
+2. A proposed reorganization sorts only the filter column. Give a two-row example for which this changes the sum. Describe a way of preserving the result without sorting the amount column.
+
 ## Recommended Papers
 
-### Choosing what to place together
+### Physical design for a column store
 
 [C-Store: A Column-Oriented DBMS](https://people.csail.mit.edu/edmond/research/cstore/cstore.pdf)
 
 Michael Stonebraker et al. *VLDB*, 2005.
 
-Design a projection for the temperature report. What would make a second projection useful for a technician looking up a complete sensor record?
+A projection ordered by time puts consecutive readings together. A technician asking for the history of one sensor may prefer the same readings ordered first by sensor and then by time. The second order costs storage and maintenance even though it records no new measurements.
 
-### Doing work before unpacking
+### Operations on compressed columns
 
 [Integrating Compression and Execution in Column-Oriented Database Systems](https://doi.org/10.1145/1142473.1142548)
 
 Daniel J. Abadi, Samuel R. Madden, and Miguel C. Ferreira. *SIGMOD*, 2006.
 
-Choose a compressed representation from the paper. Which part of the temperature calculation could work directly on that representation?
+If the stored temperature is its excess over a common minimum, the sum of `n` readings is the sum of the excesses plus `n` times the minimum. There is no need to add the minimum back to every reading. The paper considers which operations admit such a calculation.

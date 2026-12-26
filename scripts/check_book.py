@@ -144,12 +144,25 @@ def main():
     entries = [chapter for part in BOOK["parts"] for chapter in part["chapters"]]
     pins = json.loads((CHAPTERS / "buzzdb_revisions.json").read_text())
     pages = {path: Page(path) for path in PUBLIC.rglob("*.html")}
-    check(len(pages) == len(entries) + 1 and PUBLIC / "index.html" in pages, "Unexpected page count")
+    appendix = PUBLIC / "appendix.html"
+    prologue = PUBLIC / "prologue.html"
+    check(len(pages) == len(entries) + 3 and {PUBLIC / "index.html", prologue, appendix} <= pages.keys(),
+          "Unexpected page count or missing contents, prologue or appendix")
+    check("prologue.html" in pages[PUBLIC / "index.html"].links, "Missing prologue in contents")
+    check(f"{BOOK['repository']}/edit/main/chapters/prologue.md" in pages[prologue].links,
+          "Missing prologue edit link")
+    check("appendix.html" in pages[PUBLIC / "index.html"].links, "Missing appendix in contents")
     check(len({e["chapter_id"] for e in entries}) == len(entries) == len(pins), "Invalid chapter list")
     for page in pages.values():
         page.validate(pages)
     for entry in entries:
         page = pages[PUBLIC / "chapters" / entry["chapter_id"] / "index.html"]
+        check("../../appendix.html" in page.links, f"{page.path}: missing glossary link")
+        terms = {key for key in page.ids if key.startswith("term-")}
+        check(terms and terms <= pages[appendix].ids, f"{page.path}: missing glossary entries")
+        for key in terms:
+            reference = f"chapters/{entry['chapter_id']}/index.html#{key}"
+            check(reference in pages[appendix].links, f"Missing definition link: {reference}")
         check_chapter(entry, page, pins[f"chapter{entry['chapter_number']:02d}"], args.buzzdb)
     check_downloads(entries)
     print(f"Checked {len(entries)} chapters and {len(pages)} web pages.")

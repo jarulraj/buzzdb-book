@@ -1,8 +1,14 @@
 # Chapter 13: Aggregation and Set-Oriented Execution
 
-Aggregation gives a query a memory. A running sum remembers one number; a grouped sum needs a place to keep a number for each group.
+Consider a program for totaling sales by region. Once it has added the amount of a sale to the proper sum it can forget the sale altogether. When can it forget the sum?
 
-## Beyond One Tuple at a Time
+The answer depends on the order in which the sales arrive. We shall compare keeping a table of unfinished sums with arranging the input so that we can finish one group at a time. Much the same consideration arises in eliminating duplicates.
+
+> #### What changed in BuzzDB?
+>
+> In [v024](../chapter07/chapter.md#ch7-hashindex-488-515) we obtained sums as we built the index. The [aggregate operator in v041](#ch13-hashaggregationoperator-open-986-1031) takes its records from another operator. Put a selection between it and the scan and we obtain sums for any subset the selection can describe.
+
+## Aggregates and groups
 
 The first two sales from the North region are for $12 and $8. On an itemized report we can print each sale as it comes in. On a regional summary the $20 is just a pencil mark until we've seen the rest of the sales.
 
@@ -10,7 +16,7 @@ There's room for that total in a single variable. The more interesting question 
 
 See [`executeQuery` (Chapter 12, lines 1048-1058)](../chapter12/chapter.md#ch12-buzzdb-executequery-1024-1058).
 
-### The Limits of Pipelined Filtering
+### What a selection can return
 
 In the [`while` loop (Chapter 12, lines 1048-1057)](../chapter12/chapter.md#ch12-buzzdb-executequery-1024-1058), `selectOperator.next()` pulls as many rows from the scanner as it takes to find a match. The body of the loop prints the fields of that row. Nothing in the body survives into the next iteration.
 
@@ -21,7 +27,7 @@ That's a perfectly good arrangement for requests like these:
 
 For the North's total we could keep a sum just outside the loop. For a report covering every region we'd have to look up the right sum on each iteration. If a sale from the South comes between two sales from the North, we need to have both totals handy.
 
-### Summarizing Data with Aggregates
+### Aggregate functions
 
 Totals, averages, and counts are examples of **aggregation**. An aggregate function takes a collection of values and returns a single result. Some familiar SQL aggregates are:
 
@@ -50,13 +56,13 @@ GROUP BY region;
 ```
 
 This query tells the database:
-1.  Go through the `Sales` table.
-2.  For each row, look at the value in the `region` column.
-3.  Place all rows with the same region into the same bucket or group.
-4.  For each group, calculate the `SUM()` of the `amount` column.
-5.  Return one result row for each group, containing the region name and its calculated sum.
+1. Go through the `Sales` table.
+2. For each row, look at the value in the `region` column.
+3. Place all rows with the same region into the same bucket or group.
+4. For each group, calculate the `SUM()` of the `amount` column.
+5. Return one result row for each group, containing the region name and its calculated sum.
 
-Let's trace this with a small example `Sales` table.
+Trace this with a small example `Sales` table.
 
 | product_id | region | amount |
 | :--- | :--- | :--- |
@@ -129,7 +135,7 @@ To compute an average, the aggregation operator needs to maintain *two* pieces o
 2. Sees `(2, 'Books', 25.00)` -> State for 'Books': `{ sum: 40.00, count: 2 }`
 3. Sees `(7, 'Books', 20.00)` -> State for 'Books': `{ sum: 60.00, count: 3 }`
 
-Only after processing all input can it finalize the calculation: `60.00 / 3 = 20.00`. This need to accumulate state for an unknown number of groups is what makes aggregation a more complex and memory-intensive operation than simple filtering. It breaks the one-tuple-at-a-time model and forces us to design operators that can handle entire sets of data at once.
+The average is now `60.00 / 3 = 20.00`. For each unfinished group we keep the sum and the count. The number of such pairs depends on the number of groups, not on the number of rows already added.
 
 > #### Check Your Understanding
 >
@@ -139,15 +145,11 @@ Only after processing all input can it finalize the calculation: `60.00 / 3 = 20
 
 Having established the need for aggregation, we now turn to the challenge of implementing it. How can we build an operator in BuzzDB that efficiently groups tuples and computes these summary statistics, moving beyond the simple pipeline we saw earlier?
 
-## Implementing Aggregation with a Hash Table
+## Hash aggregation
 
-Executing a SQL query with a `GROUP BY` clause presents a fundamental challenge for a database system. The operator responsible for this task receives a stream of individual tuples from its child in the query plan—perhaps from a table scan or a filter. Its job is to collect these tuples into groups based on the specified keys and then compute an aggregate function, like `SUM` or `COUNT`, over each group. How can it do this efficiently?
+Consider the sum of `salary` for each `department` in `employees`. After reading any part of the file we require the following to be true: the entry for each department encountered so far is the sum of the salaries so far encountered for it.
 
-Imagine a simple `employees` table with columns for `department` and `salary`. To calculate the total salary for each department, the system must process every employee record. A naive approach might involve scanning the entire input, storing all tuples, and then sorting them by department. Once sorted, all tuples for a given department would be contiguous, making it easy to iterate through them and sum their salaries. However, this "sort-and-aggregate" strategy requires reading the entire dataset into memory or spilling it to disk to perform the sort, which can be prohibitively slow for large tables. The sorting step itself is computationally expensive, often taking O(N log N) time.
-
-A more direct approach would avoid the costly sorting phase altogether. What if we could process each tuple as it arrives and immediately place it into the correct "bucket" for its group? If we could maintain a running calculation for each bucket—the current sum, the current count, and so on—we could build up the final result in a single pass over the data. This is the core idea behind hash aggregation. By using the grouping columns as a key into an in-memory hash table, we can achieve aggregation in linear time, O(N), assuming the hash table provides constant-time average lookups. This is precisely the strategy BuzzDB employs with its `HashAggregationOperator`.
-
-Source excerpts:
+An employee in a new department requires a new entry. Otherwise we add the salary to an old entry. Thus we have reduced grouping to a sequence of searches and occasional insertions. BuzzDB uses a hash table for the purpose.
 
 #### `AggrFuncType, AggrFunc` in `41-buzzdb.cpp:929-934` <a id="ch13-aggrfunctype-aggrfunc-929-934"></a>
 
@@ -164,7 +166,7 @@ The enum and struct that define an aggregation operation, specifying the functio
 
 #### `HashAggregationOperator::FieldVectorHasher` in `41-buzzdb.cpp:943-979` <a id="ch13-hashaggregationoperator-fieldvec-943-979"></a>
 
-The custom hasher required to use a vector of Field objects as a key in an std::unordered_map, demonstrating a key implementation detail for grouping.
+The hash function for a grouping key consisting of a vector of `Field` objects in `std::unordered_map`.
 
 ```cpp {946,975,977}
 943	    struct FieldVectorHasher {
@@ -251,13 +253,13 @@ The helper function that applies an incoming tuple's value to the running aggreg
 1114	        }
 ```
 
-### Anatomy of the Aggregation Operator
+### The aggregation operator
 
 The `HashAggregationOperator` is the workhorse for `GROUP BY` queries in BuzzDB. When the query planner builds an execution tree, it places this operator at a point where it can consume a stream of tuples and emit a new, smaller stream of aggregated results. To do its job, the operator needs to be configured with two key pieces of information: which columns define the groups, and what calculations to perform on each group.
 
 This configuration is provided when the operator is created. The grouping columns are specified as a list of attribute indexes, and the aggregation tasks are defined using a simple C++ struct, [`AggrFunc` (lines 929-933)](#ch13-aggrfunctype-aggrfunc-929-934).
 
-This small structure elegantly captures the semantics of a SQL aggregate function. For a query like `SELECT department, SUM(salary) FROM employees GROUP BY department`, the planner would configure the `HashAggregationOperator` with:
+This small structure captures the semantics of a SQL aggregate function. For a query like `SELECT department, SUM(salary) FROM employees GROUP BY department`, the planner would configure the `HashAggregationOperator` with:
 - **Grouping Attributes**: An index pointing to the `department` column.
 - **Aggregation Functions**: A list containing one `AggrFunc` where `func` is `AggrFuncType::SUM` and `attr_index` points to the `salary` column.
 
@@ -265,11 +267,11 @@ The central component of the `HashAggregationOperator`'s internal state is its h
 
 This design—a hash table mapping grouping keys to a vector of aggregate states—is both flexible and efficient. It allows the operator to handle arbitrary grouping keys and multiple aggregate functions within a single pass over the input data.
 
-### The Core Logic: Grouping with a Hash Table
+### Locating the state of a group
 
-The fundamental algorithm of the `HashAggregationOperator` is a classic example of stream processing. The operator pulls tuples one by one from its child operator and uses them to build its internal hash table. It doesn't produce any output tuples until its entire input has been consumed. Once the input stream is exhausted, the operator switches modes: subsequent calls to its `next()` method will iterate over the completed hash table and yield the final aggregated rows one at a time.
+The fundamental algorithm of the `HashAggregationOperator` is an example of stream processing. The operator pulls tuples one by one from its child operator and uses them to build its internal hash table. It doesn't produce any output tuples until its entire input has been consumed. Once the input stream is exhausted, the operator switches modes: subsequent calls to its `next()` method will iterate over the completed hash table and yield the final aggregated rows one at a time.
 
-Let's trace this process with a concrete example. Consider the following query on a small `employees` table:
+Trace this process with a concrete example. Consider the following query on a small `employees` table:
 
 ```sql
 SELECT
@@ -291,66 +293,77 @@ The input tuples stream into the `HashAggregationOperator` as follows:
 | Eve     | Engineering | 95000  |
 
 The operator's logic for each incoming tuple follows these steps:
-1.  **Extract Grouping Key**: From the current tuple, construct the key for the hash table. In this case, the key is the value of the `department` column.
-2.  **Probe Hash Table**: Look up this key in the internal hash table.
-3.  **Update State**:
-    *   If the key is **not found**, this is the first tuple for this group. A new entry is inserted into the hash table. The key is the department name, and the initial value is derived from this first tuple. For `COUNT(*)`, the initial state is `1`. For `SUM(salary)`, it's the salary from this tuple.
-    *   If the key **is found**, the operator retrieves the existing aggregate state (the vector of running values) and updates it using the data from the new tuple. The count is incremented, and the new salary is added to the running sum.
+1. **Extract Grouping Key**: From the current tuple, construct the key for the hash table. In this case, the key is the value of the `department` column.
+2. **Probe Hash Table**: Look up this key in the internal hash table.
+3. **Update State**:
+    * If the key is **not found**, this is the first tuple for this group. A new entry is inserted into the hash table. The key is the department name, and the initial value is derived from this first tuple. For `COUNT(*)`, the initial state is `1`. For `SUM(salary)`, it's the salary from this tuple.
+    * If the key **is found**, the operator retrieves the existing aggregate state (the vector of running values) and updates it using the data from the new tuple. The count is incremented, and the new salary is added to the running sum.
 
 The following figure illustrates how the hash table evolves as each tuple is processed.
 
 **After processing `(Alice, Engineering, 90000)`:**
 The "Engineering" key is new. An entry is created with an initial count of 1 and a sum of 90000.
 
-```
-          Hash Table
-+----------------------------------+
-| Key         | Value (count, sum) |
-+==================================+
-| Engineering | (1, 90000)         |
-+----------------------------------+
+```lab salary 1
+Hash table after 1 input row
+Department | Engineering | Sales
+Count | 1 | -
+Sum | [90000] | -
+Sum / count | 90000 | -
 ```
 
 **After processing `(Bob, Sales, 75000)`:**
 The "Sales" key is new. A second entry is created.
 
-```
-          Hash Table
-+----------------------------------+
-| Key         | Value (count, sum) |
-+==================================+
-| Engineering | (1, 90000)         |
-| Sales       | (1, 75000)         |
-+----------------------------------+
+```lab salary 2
+Hash table after 2 input rows
+Department | Engineering | Sales
+Count | 1 | 1
+Sum | 90000 | [75000]
+Sum / count | 90000 | 75000
 ```
 
 **After processing `(Charlie, Engineering, 110000)`:**
 The "Engineering" key already exists. The operator retrieves its current value, `(1, 90000)`, and updates it. The new count is `1 + 1 = 2`, and the new sum is `90000 + 110000 = 200000`.
 
-```
-          Hash Table
-+----------------------------------+
-| Key         | Value (count, sum) |
-+==================================+
-| Engineering | (2, 200000)        |
-| Sales       | (1, 75000)         |
-+----------------------------------+
+```lab salary 3
+Hash table after 3 input rows
+Department | Engineering | Sales
+Count | 2 | 1
+Sum | [200000] | 75000
+Sum / count | 100000 | 75000
 ```
 
-This process continues until all input tuples are consumed. The final state of the hash table will contain the complete, correct aggregate values for every group. At this point, the operator is ready to produce its output by simply iterating through the key-value pairs in the table.
+After Diana and Eve the state is as follows.
 
-### Hashing Complex Keys
+```lab salary 5
+Hash table after 5 input rows
+Department | Engineering | Sales
+Count | 3 | 2
+Sum | [295000] | 160000
+Sum / count | 98333.33 | 80000
+```
+
+The two counts are different. The average salary of all five employees is the sum of the two sums divided by five, not the mean of the two departmental averages. The displayed quotients are derived; the operator need only retain count and sum.
+
+### Hashing a composite key
 
 The core of hash aggregation relies on the O(1) average-time performance of hash table lookups. This performance, however, is not guaranteed. It depends entirely on the quality of the hash function—the algorithm used to convert a key into an integer index for the hash table's underlying array. A poor hash function can lead to many "collisions," where different keys map to the same index, forcing the hash table to fall back to a slower linear search.
 
 In BuzzDB, the hash table key is a `std::vector<Field>`, which represents a composite grouping key (e.g., `GROUP BY department, region`). The C++ standard library does not provide a built-in hash function for `std::vector`, let alone a vector of a custom `Field` type. Therefore, BuzzDB must supply its own. This is the role of the [`FieldVectorHasher` (lines 943-977)](#ch13-hashaggregationoperator-fieldvec-943-979), a custom functor passed to the `std::unordered_map` to tell it how to handle our specific key type.
 
 The `operator()` method implements the hashing logic. It iterates through each `Field` in the key vector and performs two main steps:
-1.  **Hash Individual Fields**: It first computes a hash for the individual field. The implementation uses a simple but effective strategy: it converts numeric types like `INT` and `FLOAT` to their string representation and then uses the standard library's string hasher. For `STRING` fields, it hashes the content directly. This approach provides a uniform way to get a hash value regardless of the field's underlying type.
+1. **Hash Individual Fields**: It first computes a hash for the individual field. The implementation uses a simple but effective strategy: it converts numeric types like `INT` and `FLOAT` to their string representation and then uses the standard library's string hasher. For `STRING` fields, it hashes the content directly. This approach provides a uniform way to get a hash value regardless of the field's underlying type.
 
-2.  **Combine Hashes**: Simply adding the individual field hashes (`hash += fieldHash`) would be a poor combination strategy. For example, the keys `{'Sales', 'Q1'}` and `{'Q1', 'Sales'}` would produce the same final hash, leading to an incorrect collision. To avoid this, the hasher uses a more sophisticated formula to combine the accumulated hash (`hash`) with the hash of the current field ([`fieldHash` (line 975)](#ch13-hashaggregationoperator-fieldvec-943-979)).
+2. **Combine Hashes**: Simply adding the individual field hashes (`hash += fieldHash`) would be a poor combination strategy. For example, the keys `{'Sales', 'Q1'}` and `{'Q1', 'Sales'}` would produce the same final hash, leading to an incorrect collision. To avoid this, the hasher uses a more sophisticated formula to combine the accumulated hash (`hash`) with the hash of the current field ([`fieldHash` (line 975)](#ch13-hashaggregationoperator-fieldvec-943-979)).
 
     This line is a well-known pattern for combining hash values, similar to the one used in Boost's `hash_combine` function. It uses bitwise operations (XOR `^`, left shift `<<`, right shift `>>`) and a large prime constant (`0x9e3779b9`, derived from the golden ratio) to thoroughly mix the bits of the new hash into the existing one. This ensures that the order of fields significantly impacts the final hash value, dramatically reducing the probability of collisions and helping maintain the hash table's excellent performance.
+
+> #### True or false?
+>
+> Two different pairs of grouping fields that have the same hash value must contribute to the same sum.
+>
+> **False.** The hash chooses where to look. Equality of the grouping fields decides which accumulator to use.
 
 ### Updating Aggregate State
 
@@ -362,12 +375,12 @@ It takes the definition of the aggregation (`aggrFunc`), the current running sta
 
 The implementation is a [`switch` (lines 1073-1085)](#ch13-hashaggregationoperator-updateag-1068-1114) statement that handles each type of aggregation.
 
-Let's trace its execution for the `SUM(salary)` on the "Engineering" group.
--   **Initial State**: The hash table holds `(2, 200000)` for "Engineering". The `currentAggr` for the `SUM` is `Field(200000)`.
--   **New Tuple**: The tuple `(Eve, Engineering, 95000)` arrives. The `newValue` is `Field(95000)`.
--   **Function Call**: `updateAggregate` is called. Inside, the `SUM` case is triggered.
--   **Calculation**: It executes `currentAggr.asInt() + newValue.asInt()`, which is `200000 + 95000`.
--   **Return Value**: The function returns a new `Field(295000)`.
+Trace its execution for the `SUM(salary)` on the "Engineering" group.
+- **Initial State**: The hash table holds `(2, 200000)` for "Engineering". The `currentAggr` for the `SUM` is `Field(200000)`.
+- **New Tuple**: The tuple `(Eve, Engineering, 95000)` arrives. The `newValue` is `Field(95000)`.
+- **Function Call**: `updateAggregate` is called. Inside, the `SUM` case is triggered.
+- **Calculation**: It executes `currentAggr.asInt() + newValue.asInt()`, which is `200000 + 95000`.
+- **Return Value**: The function returns a new `Field(295000)`.
 
 This returned `Field` replaces the old sum for Engineering. `COUNT` just adds one, but there's a catch in v041. Before we even reach the `switch`, `updateAggregate` checks that the input and the running value have the same type. Even a count can trip that check if we hand it a string and an integer counter.
 
@@ -375,19 +388,15 @@ This clean separation of concerns—with `FieldVectorHasher` handling key creati
 
 #### Check Your Understanding
 
-1.  **Hash Function Quality**: What would happen to the performance of the `HashAggregationOperator` if the `FieldVectorHasher` simply summed the integer values of all fields? Consider a `GROUP BY` on two integer columns, `(colA, colB)`, where the input contains keys like `(10, 20)` and `(20, 10)`.
-2.  **Initial State**: The `updateAggregate` function for `COUNT` increments the current value. What should the *initial* value be for a `COUNT` aggregate when a new group is seen for the first time? How does this differ from the initial value for `SUM`?
-3.  **Memory Limitations**: BuzzDB's `HashAggregationOperator` builds its entire hash table in memory before producing any output. Describe a scenario (e.g., in terms of data size or the number of distinct groups) where this in-memory approach would fail. What might be an alternative strategy for a database to handle such a case?
+1. **Hash Function Quality**: What would happen to the performance of the `HashAggregationOperator` if the `FieldVectorHasher` simply summed the integer values of all fields? Consider a `GROUP BY` on two integer columns, `(colA, colB)`, where the input contains keys like `(10, 20)` and `(20, 10)`.
+2. **Initial State**: The `updateAggregate` function for `COUNT` increments the current value. What should the *initial* value be for a `COUNT` aggregate when a new group is seen for the first time? How does this differ from the initial value for `SUM`?
+3. **Memory Limitations**: BuzzDB's `HashAggregationOperator` builds its entire hash table in memory before producing any output. Describe a scenario (e.g., in terms of data size or the number of distinct groups) where this in-memory approach would fail. What might be an alternative strategy for a database to handle such a case?
 
-## The Pipeline Breaker: A Blocking Operator
+## When is a group complete?
 
-Imagine a simple assembly line. A worker at the first station places a widget on a conveyor belt. The next worker inspects it for defects and, if it passes, sends it along. The final worker packages the approved widget. In this system, a finished product can roll off the line moments after the first widget is placed on it. The work is continuous, and the stations operate in parallel on different widgets. This is the essence of pipelining in a database query engine. Operators like filters (`WHERE`) and projections (`SELECT`) can often work this way. A `SelectOperator` can receive a tuple from a table scan, check if it matches a condition, and immediately pass it up to the next operator in the query plan if it does. It doesn't need to see all the other tuples in the table to decide about the current one.
+Suppose all the sales read so far are from the North. Can we return the total for the North when the first sale from the South appears?
 
-Now, imagine the final station's task is different. Instead of packaging each widget, the worker's job is to find the single heaviest widget that came down the line all day. To do this, they can't just package the first one they see. They must wait for every single widget to arrive, weigh each one, and keep track of the heaviest one found so far. Only when the conveyor belt is empty and all widgets have been inspected can they confidently point to the heaviest one and send it to shipping. The flow has been stopped. The entire input must be consumed before a single output can be produced.
-
-This second scenario is precisely what happens with certain database operations, most notably aggregation. An operator tasked with calculating `COUNT(*)` or `SUM(salary)` for different groups cannot produce the final count for the 'Sales' department after seeing only the first 'Sales' employee. It must process every single employee in the input to ensure no more 'Sales' staff are waiting to be counted. This requirement fundamentally changes the execution model. The operator must block the flow of data, consuming its entire input before producing its first result. For this reason, such operators are known as **blocking operators**, or more evocatively, **pipeline breakers**. They introduce a point in the query plan where the smooth, tuple-at-a-time flow of data is forced to halt and collect, a process known as materialization.
-
-Source excerpts:
+If the file is ordered by region, we can. Otherwise a sale from the North may be the last record in the file. No inspection of the running total will settle the matter. BuzzDB's hash aggregation assumes no such order and finishes reading its input before returning a group.
 
 #### `HashAggregationOperator::open` in `41-buzzdb.cpp:986-1031` <a id="ch13-hashaggregationoperator-open-986-1031"></a>
 
@@ -436,52 +445,36 @@ The open() method, which contains the core logic of the blocking operator. It co
 1031	    }
 ```
 
-### Pipelined vs. Blocking Execution
+### Streaming and blocking operators
 
 To visualize the difference, let's consider two query plans. A query plan is a tree of operators that the database executes to produce a result. Data flows upwards from the leaves (like table scans) to the root (the final output).
 
 A simple, pipelined query like `SELECT name FROM employees WHERE salary > 100000` might have a plan that looks like this:
 
-```
-      [Output]
-         ^
-         |
-  [Project(name)]
-         ^
-         |
- [Select(salary > 100k)]
-         ^
-         |
-   [Scan(employees)]
+```scheme route
+Scan employees | Select | Project
+One row | Salary > 100000 | Name
 ```
 
 In this model, the `Scan` operator can fetch a single tuple for an employee. The `Select` operator immediately evaluates the `salary` and, if it's greater than 100,000, passes the tuple up to the `Project` operator. The `Project` operator extracts the `name` and sends it to the output. A result can appear almost as soon as the first matching employee is found. The data flows smoothly, like water through a pipe.
 
 Now, consider a query with aggregation: `SELECT department, AVG(salary) FROM employees GROUP BY department`. This query requires a blocking operator.
 
-```
-      [Output]
-         ^
-         |
-[HashAggregate(AVG(salary))]
-         ^
-         |
-        ---  <-- Pipeline Break
-         |
-   [Scan(employees)]
+```scheme route
+Scan employees | Build groups | Return averages
+One row | All input required | One per department
 ```
 
-The `HashAggregate` operator acts like a dam. The `Scan` operator begins sending employee tuples upwards, one by one. However, the `HashAggregate` operator does not immediately pass anything on. Instead, it consumes each tuple and uses it to build an internal data structure—in BuzzDB's case, a hash table—that tracks the running aggregate values for each department. It continues this process until the `Scan` operator signals that there are no more tuples. Only after the *entire* `employees` table has been processed can the `HashAggregate` operator begin to produce its output, sending the final `(department, average_salary)` tuples upwards.
+In BuzzDB, `HashAggregationOperator` builds its table of departmental totals in `open()`. The calls of `next()` then enumerate the entries. Moving the construction to the first call of `next()` would change which call took longest, but not when the caller obtained the first total.
 
-This distinction is not merely academic; it has profound performance implications.
-1.  **Latency to First Result**: In a pipelined plan, the user can start seeing results almost immediately. For a blocking operator, there is a potentially long delay between starting the query and seeing the first output tuple, as the operator must first process its entire input.
-2.  **Memory Consumption**: A pipelined `Select` operator needs very little memory—just enough to hold the single tuple it's currently evaluating. A blocking `HashAggregationOperator`, however, must store the intermediate state for every group it has encountered. If a `GROUP BY` is performed on a column with high cardinality (many unique values), the internal hash table can grow very large, consuming significant memory. If this state exceeds available RAM, the system may need to spill intermediate data to disk, incurring a severe performance penalty.
+Two costs should be distinguished:
 
-The iterator model, with its `open()`, `next()`, and `close()` methods, provides a uniform interface for all operators, but its implementation for blocking operators is fundamentally different from that of pipelined ones. For a pipelined operator, `open()` performs minimal setup, and each call to `next()` pulls one tuple from its child, processes it, and yields a result. For a blocking operator, the division of labor is skewed: the `open()` method does almost all the work, and `next()` becomes a simple cursor over a pre-computed result set.
+1. **Delay before the first answer.** A selection may succeed on its first input. Hash aggregation on unordered input must allow for a final record belonging to any group.
+2. **Space.** A selection can discard each rejected record. The hash table retains state for every group. A system that cannot fit the table in memory needs a further method, such as partitioning the input on disk.
 
-### Code Deep Dive: The `open()` Method
+### Work done by `open()`
 
-The heart of a blocking operator's implementation is its `open()` method. This is where the pipeline is broken and the input is fully materialized. Let's examine the `HashAggregationOperator::open` method in BuzzDB to see exactly how this is accomplished. When a parent operator calls `open()` on the `HashAggregationOperator`, it doesn't just get back a ready-to-go iterator; it triggers a complete computation.
+The heart of a blocking operator's implementation is its `open()` method. This is where the pipeline is broken and the input is fully materialized. Consider the `HashAggregationOperator::open` method in BuzzDB to see exactly how this is accomplished. When a parent operator calls `open()` on the `HashAggregationOperator`, it doesn't just get back a ready-to-go iterator; it triggers a complete computation.
 
 The method begins with standard setup (see [`open`, lines 986-989](#ch13-hashaggregationoperator-open-986-1031)).
 
@@ -489,14 +482,14 @@ Line 987 is a standard part of the iterator model, recursively opening the child
 
 This `hash_table` is the core data structure. It will store the intermediate aggregate results. The key is a `std::vector<Field>`, representing the values of the `GROUP BY` columns for a given group (e.g., `{'Sales'}`). The value is another `std::vector<Field>`, which will hold the running state of the aggregate functions (e.g., `COUNT` and `SUM`).
 
-The next block of code is the most critical part of the operator. It is the engine that consumes the input and builds the aggregate state (see [`open`, lines 994-1015](#ch13-hashaggregationoperator-open-986-1031)).
+The next block of code is the part of the operator. It is the engine that consumes the input and builds the aggregate state (see [`open`, lines 994-1015](#ch13-hashaggregationoperator-open-986-1031)).
 
 The `while (input->next())` loop on line 994 is the pipeline break made manifest. This loop will not terminate until the child operator (`input`) has exhausted its entire result set. The call to `open()` will not return to its parent until this loop is finished. Inside the loop, for each tuple that arrives:
-1.  **Key Extraction**: Lines 998-1001 construct the `group_keys` vector from the current tuple. This key will be used to look up the group in the `hash_table`.
-2.  **Group Initialization**: When we meet a new group, we put a `Field(0)` in *every* accumulator. Zero is a fine starting point for an integer sum. Now try `MIN` on 3 and 5. Our answer is 0, a number no employee ever handed us. `MAX` on -3 and -5 has the same problem, and a floating-point input fails the type check against the integer seed. For an extremum, start with the first value in the group. For a sum, choose a zero of the right type.
-3.  **Group Update**: Lines 1011-1014 handle the core aggregation logic. The code retrieves the current aggregate values for the group and calls `updateAggregate` for each aggregate function. This function takes the old value, the new value from the current tuple, and computes the updated aggregate value.
+1. **Key Extraction**: Lines 998-1001 construct the `group_keys` vector from the current tuple. This key will be used to look up the group in the `hash_table`.
+2. **Group Initialization**: When we meet a new group, we put a `Field(0)` in *every* accumulator. Zero is a fine starting point for an integer sum. Now try `MIN` on 3 and 5. Our answer is 0, a number no employee ever handed us. `MAX` on -3 and -5 has the same problem, and a floating-point input fails the type check against the integer seed. For an extremum, start with the first value in the group. For a sum, choose a zero of the right type.
+3. **Group Update**: Lines 1011-1014 handle the core aggregation logic. The code retrieves the current aggregate values for the group and calls `updateAggregate` for each aggregate function. This function takes the old value, the new value from the current tuple, and computes the updated aggregate value.
 
-Let's trace `SELECT department, COUNT(*) FROM employees GROUP BY department`. We'll show names to keep track of the people. For v041's counter, imagine feeding it an integer 1 for each employee, not the employee's name.
+Trace `SELECT department, COUNT(*) FROM employees GROUP BY department`. We'll show names to keep track of the people. For v041's counter, imagine feeding it an integer 1 for each employee, not the employee's name.
 
 | Input Tuple | `group_keys` | `hash_table` State After Processing |
 | :--- | :--- | :--- |
@@ -514,9 +507,15 @@ This loop iterates over every key-value pair in the completed `hash_table`. For 
 
 When the `open()` method finally returns control to its caller, the `output_tuples` vector holds the entire result set of the aggregation. The blocking work is complete.
 
-### Producing the Final Result
+> #### True or false?
+>
+> If the client asks for only one group, the v041 hash aggregate can leave its input partly unread when `open` returns.
+>
+> **False.** The loop in `open` consumes the input. Even its last tuple might change the first sum printed.
 
-After the monumental effort within `open()`, the jobs of `next()` and `getOutput()` are remarkably simple. They no longer need to perform complex calculations or even interact with the child operator. Their role shifts from active computation to passively serving up the pre-computed results. This two-phase process—a "build" phase in `open()` and a "drain" phase in `next()`—is a classic pattern for implementing blocking operators within the iterator model.
+### Enumerating the groups
+
+After the monumental effort within `open()`, the jobs of `next()` and `getOutput()` are simple. They no longer need to perform complex calculations or even interact with the child operator. Their role shifts from active computation to passively serving up the pre-computed results. This two-phase process—a "build" phase in `open()` and a "drain" phase in `next()`—is a pattern for implementing blocking operators within the iterator model.
 
 You can see just how little work remains in [`HashAggregationOperator::next` (lines 1033-1039)](#ch13-hashaggregationoperator-next-1033-1039).
 
@@ -540,19 +539,15 @@ This design highlights the power and flexibility of the iterator model. It provi
 
 #### Check Your Understanding
 
-1.  **Memory Pressure:** The `HashAggregationOperator` builds its `hash_table` in memory. What are the potential consequences if the query involves grouping by a column with very high cardinality (e.g., a `user_id` column in a table with millions of unique users)? How might a production database system handle a situation where the hash table exceeds available RAM?
-2.  **Extending Aggregates:** The provided code initializes aggregate values with `Field(0)`. This works for an integer `SUM` and a count of integer inputs. How would you need to change the state stored in the `hash_table`'s value (the `std::vector<Field>`) to correctly compute `AVG(salary)`? What information would the `updateAggregate` function need to maintain for each group?
-3.  **Alternative Strategies:** Hash aggregation is not the only way to implement a `GROUP BY` clause. Another common strategy is sort-based aggregation, where the data is first sorted on the grouping keys. Once sorted, all tuples for a given group are contiguous, and aggregates can be computed with a single pass over the sorted data. Is a sort-based aggregation operator also a blocking operator? Why or why not?
+1. **Memory Pressure:** The `HashAggregationOperator` builds its `hash_table` in memory. What are the potential consequences if the query involves grouping by a column with high cardinality (e.g., a `user_id` column in a table with millions of unique users)? How might a production database system handle a situation where the hash table exceeds available RAM?
+2. **Extending Aggregates:** The provided code initializes aggregate values with `Field(0)`. This works for an integer `SUM` and a count of integer inputs. How would you need to change the state stored in the `hash_table`'s value (the `std::vector<Field>`) to correctly compute `AVG(salary)`? What information would the `updateAggregate` function need to maintain for each group?
+3. **Alternative Strategies:** Hash aggregation is not the only way to implement a `GROUP BY` clause. Another common strategy is sort-based aggregation, where the data is first sorted on the grouping keys. Once sorted, all tuples for a given group are contiguous, and aggregates can be computed with a single pass over the sorted data. Is a sort-based aggregation operator also a blocking operator? Why or why not?
 
-## Assembling an Aggregation Query Plan
+## Aggregation following selection
 
-In our journey so far, we have built a simple but effective query execution engine. Using a `ScanOperator` to read data from disk and a `SelectOperator` to filter it, we can answer basic questions that inspect individual records. For example, we can find all employees hired after a certain date or all sales transactions over a certain value. The operators work together in a clean, pipelined fashion: the `ScanOperator` produces a tuple, the `SelectOperator` consumes and evaluates it, and if it passes the filter, the tuple is immediately available as an output. This process repeats, one tuple at a time, until the data source is exhausted.
+To total the sales of each product over $100 we must first say what the $100 qualifies. Discarding individual sales of $100 or less and discarding products whose total is $100 or less give different answers. Two sales of $60 suffice to show the difference.
 
-This tuple-at-a-time model is elegant and efficient for filtering, but it has a fundamental limitation. It cannot answer questions about the dataset as a whole. We can find *which* sales were large, but we cannot easily find the *total* sales for each product. We can list the employees in each department, but we cannot *count* how many there are. These operations—`SUM`, `COUNT`, `AVG`, `MIN`, `MAX`—are known as aggregate functions. They don't operate on a single tuple in isolation; they operate on groups of tuples, summarizing them into a single result.
-
-To support aggregation, we need a new kind of operator, one that can consume many tuples and produce just a few. This operator must gather and hold onto information from all relevant input tuples before it can produce its final summary. In the previous section, we designed and built the `HashAggregationOperator` for this exact purpose. Now, we will see how this powerful new component fits into BuzzDB’s execution engine. By composing it with our existing operators, we can construct a query plan that goes beyond simple filtering to perform sophisticated, set-oriented analysis.
-
-Source excerpts:
+In the first computation the input to the aggregation is a selection. In the second the input to the selection is an aggregation. We shall examine the first arrangement.
 
 #### `BuzzDB::executeQuery` in `41-buzzdb.cpp:1235-1279` <a id="ch13-buzzdb-executequery-1235-1279"></a>
 
@@ -590,13 +585,11 @@ The final query plan in v041, showing how the Scan, Select, and HashAggregation 
 
 See [`executeQuery` (Chapter 12, lines 1048-1058)](../chapter12/chapter.md#ch12-buzzdb-executequery-1024-1058).
 
-### From Filtering to Aggregation
+### Two versions of `executeQuery`
 
-The beauty of the iterator model is its composability. A well-designed operator doesn't need to know the specific implementation of its children or its parent; it only needs to rely on the standard `open()`, `next()`, and `close()` interface. This allows us to "stack" operators to build increasingly complex query plans without rewriting the components.
+The same selection can supply a printer or an aggregation. Compare the two uses of its output.
 
-Let's see this principle in action by comparing the query execution logic in BuzzDB before and after the introduction of the `HashAggregationOperator`.
-
-#### The Plan Before: A Simple Filter
+#### Printing the qualifying tuples
 
 In an earlier version of BuzzDB, the `executeQuery` method implemented a straightforward scan-and-filter plan. Its goal was to read all tuples from a table, apply a predicate to filter out unwanted ones, and print the survivors.
 
@@ -604,23 +597,23 @@ The core of the execution logic looked like this (see [`executeQuery`, Chapter 1
 
 This code is a direct implementation of the pipelined iterator model. The `SelectOperator` sits at the top of this simple plan. The `while` loop repeatedly calls `next()` on it, pulling one tuple at a time up through the operator tree. The `SelectOperator`, in turn, calls `next()` on its child, the `ScanOperator`, to get raw tuples from the disk. The flow is simple, memory usage is low (we only need to hold one tuple at a time), and results can be produced as soon as the first matching tuple is found.
 
-#### The Plan After: Adding Aggregation
+#### Combining the qualifying tuples
 
-Now, let's look at how `executeQuery` changes to support a `GROUP BY` query. The goal is no longer to print individual filtered tuples, but to group them by a specific attribute (e.g., a department ID) and compute an aggregate (e.g., the sum of salaries) for each group.
+Consider how `executeQuery` changes to support a `GROUP BY` query. The goal is no longer to print individual filtered tuples, but to group them by a specific attribute (e.g., a department ID) and compute an aggregate (e.g., the sum of salaries) for each group.
 
 The new execution logic constructs a three-layer operator tree: `Scan -> Select -> Aggregate` (see [`executeQuery`, lines 1259-1277](#ch13-buzzdb-executequery-1235-1279)).
 
-Comparing the two versions reveals the power of composition. The `ScanOperator` and `SelectOperator` remain completely unchanged. We simply introduce the `HashAggregationOperator` as a new parent, wrapping the `selectOperator`.
+The scan and selection require no change. The aggregation becomes the selection's caller.
 
 Notice the key structural change in the execution loop. The client code—the `while` loop—no longer interacts with `selectOperator`. Instead, it treats `hashAggregationOperator` as the root of the plan. It calls `open()`, `next()`, and `close()` on this new top-level operator. The `HashAggregationOperator` is now responsible for driving the execution of its children. The `selectOperator` is still doing the exact same work as before, but now it serves tuples to the aggregation operator instead of directly to the client. This plug-and-play capability is the hallmark of a flexible, extensible query execution engine.
 
-### Tracing the Data Flow
+### A trace of the three operators
 
-While the *interface* for all operators is the same, the internal *behavior* of the `HashAggregationOperator` creates a profoundly different data flow. The `Scan` and `Select` operators are pure "pipelining" operators; they process tuples one by one without needing to see the entire dataset. The `HashAggregationOperator`, however, is a **blocking operator**, also known as a **pipeline breaker**. It must consume its *entire* input before it can produce its first row of output. To calculate the total sum for a group, it must first see every single member of that group.
+The first part of the trace takes place in `open()`, before the driver requests a single group. This is why `HashAggregationOperator` is called a **blocking operator** or **pipeline breaker**.
 
 This blocking nature divides the query execution into two distinct phases: a materialization phase where the operator builds its internal state, and an output phase where it emits the final results.
 
-Let's trace the execution of our `Scan -> Select -> Aggregate` plan to see how this works. Imagine our query is analyzing a small `sales` table to find the total quantity sold for each product ID, but only for sales where the product ID is between 2 and 7.
+Trace the execution of our `Scan -> Select -> Aggregate` plan to see how this works. Suppose our query is analyzing a small `sales` table to find the total quantity sold for each product ID, but only for sales where the product ID is between 2 and 7.
 
 **`sales` table:**
 
@@ -635,47 +628,33 @@ Let's trace the execution of our `Scan -> Select -> Aggregate` plan to see how t
 
 The query plan can be visualized as a stack of operators. The client at the top only interacts with the root of the tree.
 
-```ascii
-      [executeQuery loop]
-              |
-              v
-+---------------------------+
-| HashAggregationOperator   |  (Groups by product_id, SUMs quantity)
-+---------------------------+
-              ^
-              |
-+---------------------------+
-|      SelectOperator       |  (Filters for product_id > 2 AND < 7)
-+---------------------------+
-              ^
-              |
-+---------------------------+
-|       ScanOperator        |  (Reads from the 'sales' table)
-+---------------------------+
+```scheme route
+Scan sales | Select | Hash aggregate | Client
+Input rows | 2 < product < 7 | Sum by product | Read groups
 ```
 
-#### Phase 1: Materialization
+#### Construction of the group table
 
 This phase is triggered by a single call: `hashAggregationOperator.open()`. Although it's just one line of code from the client's perspective, it sets off a chain reaction that consumes the entire input dataset.
 
-1.  **`executeQuery` calls `hashAggregationOperator.open()`.**
-2.  The `HashAggregationOperator` must prepare to receive data. As part of its own `open()` logic, it first calls `open()` on its child, the `selectOperator`.
-3.  The `SelectOperator` does the same, calling `open()` on its child, the `scanOperator`. The `ScanOperator` prepares to read the first page of the `sales` table from disk. The pipeline is now initialized.
-4.  Now, the crucial step occurs inside `hashAggregationOperator.open()`. It enters an internal `while` loop that repeatedly calls `selectOperator.next()`. This is the "pull" that drives the materialization.
-5.  Let's trace the first tuple. `hashAggregationOperator` calls `selectOperator.next()`.
-    *   `selectOperator` calls `scanOperator.next()`, which reads the first tuple: `{1, 10}`.
-    *   `selectOperator` applies its predicate (`product_id > 2 AND < 7`). The tuple `{1, 10}` fails this test. The `selectOperator` loops, calling `scanOperator.next()` again.
-6.  The `scanOperator` reads the second tuple: `{3, 5}`.
-    *   This tuple passes the `selectOperator`'s filter. The `selectOperator` returns `true`, and its output buffer now holds `{3, 5}`.
-7.  Control returns to the `hashAggregationOperator`'s internal loop. It receives the tuple `{3, 5}`.
-    *   It extracts the group key, `product_id = 3`.
-    *   It looks up `3` in its internal hash table. It's not there, so it creates a new entry: `3 -> {sum: 5}`.
-8.  The `hashAggregationOperator`'s loop continues, calling `selectOperator.next()` again. This process repeats for the entire table:
-    *   `{5, 20}` is read and passed by `Select`. The hash table is updated: `5 -> {sum: 20}`.
-    *   `{3, 15}` is read and passed by `Select`. The hash table entry for key `3` is found and updated: `3 -> {sum: 5 + 15 = 20}`.
-    *   `{8, 100}` is read but rejected by `Select`.
-    *   `{5, 30}` is read and passed by `Select`. The hash table entry for key `5` is updated: `5 -> {sum: 20 + 30 = 50}`.
-9.  Finally, the `scanOperator` reaches the end of the table and its `next()` method returns `false`. This `false` propagates up to the `selectOperator`, which in turn returns `false` to the `hashAggregationOperator`.
+1. **`executeQuery` calls `hashAggregationOperator.open()`.**
+2. The `HashAggregationOperator` must prepare to receive data. As part of its own `open()` logic, it first calls `open()` on its child, the `selectOperator`.
+3. The `SelectOperator` does the same, calling `open()` on its child, the `scanOperator`. The `ScanOperator` prepares to read the first page of the `sales` table from disk. The pipeline is now initialized.
+4. Now, the step occurs inside `hashAggregationOperator.open()`. It enters an internal `while` loop that repeatedly calls `selectOperator.next()`. This is the "pull" that drives the materialization.
+5. Let's trace the first tuple. `hashAggregationOperator` calls `selectOperator.next()`.
+    * `selectOperator` calls `scanOperator.next()`, which reads the first tuple: `{1, 10}`.
+    * `selectOperator` applies its predicate (`product_id > 2 AND < 7`). The tuple `{1, 10}` fails this test. The `selectOperator` loops, calling `scanOperator.next()` again.
+6. The `scanOperator` reads the second tuple: `{3, 5}`.
+    * This tuple passes the `selectOperator`'s filter. The `selectOperator` returns `true`, and its output buffer now holds `{3, 5}`.
+7. Control returns to the `hashAggregationOperator`'s internal loop. It receives the tuple `{3, 5}`.
+    * It extracts the group key, `product_id = 3`.
+    * It looks up `3` in its internal hash table. It's not there, so it creates a new entry: `3 -> {sum: 5}`.
+8. The `hashAggregationOperator`'s loop continues, calling `selectOperator.next()` again. This process repeats for the entire table:
+    * `{5, 20}` is read and passed by `Select`. The hash table is updated: `5 -> {sum: 20}`.
+    * `{3, 15}` is read and passed by `Select`. The hash table entry for key `3` is found and updated: `3 -> {sum: 5 + 15 = 20}`.
+    * `{8, 100}` is read but rejected by `Select`.
+    * `{5, 30}` is read and passed by `Select`. The hash table entry for key `5` is updated: `5 -> {sum: 20 + 30 = 50}`.
+9. Finally, the `scanOperator` reaches the end of the table and its `next()` method returns `false`. This `false` propagates up to the `selectOperator`, which in turn returns `false` to the `hashAggregationOperator`.
 10. The internal `while` loop inside `hashAggregationOperator.open()` terminates. The materialization phase is complete. The operator's internal state now contains the final, aggregated results.
 
 **`HashAggregationOperator` Internal State (after `open()`):**
@@ -687,33 +666,33 @@ This phase is triggered by a single call: `hashAggregationOperator.open()`. Alth
 
 Only now, after all this work, does the `hashAggregationOperator.open()` method finally return control to the `executeQuery` function.
 
-#### Phase 2: Output
+#### Enumeration of results
 
 With the aggregates fully computed and stored in memory, the [`executeQuery` (line 1268)](#ch13-buzzdb-executequery-1235-1279) function's main loop can begin.
 
 This phase is much simpler. The `HashAggregationOperator` has already done the hard work. It now acts like a simple iterator over its materialized results.
 
-1.  **First call to `hashAggregationOperator.next()`:**
-    *   The operator consults its internal hash table iterator. Let's say it points to the entry for key `3`.
-    *   It constructs an output tuple from the key and the final aggregate value: `{3, 20}`.
-    *   It advances its internal iterator to the next entry (key `5`).
-    *   It returns `true`.
-    *   The `executeQuery` loop then calls `getOutput()` to retrieve `{3, 20}` and prints it.
+1. **First call to `hashAggregationOperator.next()`:**
+    * The operator consults its internal hash table iterator. Suppose it points to the entry for key `3`.
+    * It constructs an output tuple from the key and the final aggregate value: `{3, 20}`.
+    * It advances its internal iterator to the next entry (key `5`).
+    * It returns `true`.
+    * The `executeQuery` loop then calls `getOutput()` to retrieve `{3, 20}` and prints it.
 
-2.  **Second call to `hashAggregationOperator.next()`:**
-    *   The operator's internal iterator is already pointing at the entry for key `5`.
-    *   It constructs the output tuple `{5, 50}`.
-    *   It advances its iterator. The iterator now reaches the end of the hash table's contents.
-    *   It returns `true`.
-    *   The loop retrieves and prints `{5, 50}`.
+2. **Second call to `hashAggregationOperator.next()`:**
+    * The operator's internal iterator is already pointing at the entry for key `5`.
+    * It constructs the output tuple `{5, 50}`.
+    * It advances its iterator. The iterator now reaches the end of the hash table's contents.
+    * It returns `true`.
+    * The loop retrieves and prints `{5, 50}`.
 
-3.  **Third call to `hashAggregationOperator.next()`:**
-    *   The operator's internal iterator has already reached the end.
-    *   It returns `false`.
+3. **Third call to `hashAggregationOperator.next()`:**
+    * The operator's internal iterator has already reached the end.
+    * It returns `false`.
 
 The `while` loop in `executeQuery` terminates. The query is complete. The final step is the call to `hashAggregationOperator.close()`, which cascades down the tree, allowing each operator to release any resources it holds.
 
-This two-phase process—materialize then iterate—is the defining characteristic of a query plan with a blocking operator. It's a powerful pattern but comes with an important trade-off: the blocking operator may require a significant amount of memory to store its intermediate state (the hash table, in this case). If the number of distinct groups is very large, this could become a performance bottleneck, a challenge that more advanced database systems address with techniques we will explore in later chapters.
+This two-phase process—materialize then iterate—is the defining characteristic of a query plan with a blocking operator. It's a pattern but comes with a trade-off: the blocking operator may require a significant amount of memory to store its intermediate state (the hash table, in this case). If the number of distinct groups is large, this could become a performance bottleneck, a challenge that more advanced database systems address with techniques we will explore in later chapters.
 
 By adding just one new, composable operator, we have dramatically expanded the capabilities of BuzzDB, transforming it from a simple filter into an analytical engine.
 
@@ -723,15 +702,11 @@ By adding just one new, composable operator, we have dramatically expanded the c
 > 2.  **Plan Execution:** In the v041 `executeQuery` code, what would happen if the `while` loop mistakenly called `selectOperator.next()` instead of `hashAggregationOperator.next()`? What would the output look like for our example `sales` table?
 > 3.  **Memory Usage:** Consider a query that calculates `COUNT(*)` for a table with 1 billion rows and 100 million unique groups. What is the primary memory pressure created by the `HashAggregationOperator` in this scenario?
 
-## Broader Context and Alternative Strategies
+## Other ways of forming groups
 
-In the previous section, we dissected BuzzDB’s `HashAggregationOperator`. It is an elegant and effective implementation of a core database feature. The logic is straightforward: as it pulls tuples from its child operator, it uses an in-memory hash table to collect them into groups. For each tuple, it extracts the `GROUP BY` key, hashes it, finds the corresponding entry in the table, and updates the running aggregate values. Once the entire input has been consumed, the operator iterates through the hash table and transforms the completed groups into output tuples.
+A billion sales need not require a large hash table. If there are ten regions and we want a sum for each, ten entries suffice. Grouping the same sales by receipt number may require nearly a billion entries.
 
-This design is a perfect example of a *blocking operator*. The call to `open()` does all the work, reading every single input tuple before the first call to `next()` can return a result. You can see this clearly in the implementation: the `while (input->next())` loop on line 994 must complete and populate the `hash_table` before the operator can even begin to prepare its `output_tuples`.
-
-This approach works wonderfully as long as one critical assumption holds: the hash table, which contains one entry for every distinct group, must fit entirely in main memory. For a query like `SELECT country, COUNT(*) FROM users GROUP BY country`, this is a safe bet. There are fewer than 200 countries in the world; the hash table will be trivially small. But what about a query like `SELECT user_id, COUNT(*) FROM web_logs GROUP BY user_id` on a table with billions of rows and millions of unique users? The `hash_table` could easily grow to consume gigabytes of RAM, potentially exhausting available memory and causing the entire query to fail.
-
-Source excerpts:
+The loop in `open()` assumes that the entries fit in memory. We can dispense with that assumption if we can arrange to finish one group before starting the next. The cost of obtaining such an order must be charged to the method.
 
 #### `HashAggregationOperator::next` in `41-buzzdb.cpp:1033-1039` <a id="ch13-hashaggregationoperator-next-1033-1039"></a>
 
@@ -749,13 +724,13 @@ Once `open()` has built the groups, `next()` just steps through the output.
 
 This pressure—the need to process datasets that are larger than main memory—is one of the defining challenges in database system design. It forces us to look beyond simple in-memory data structures and consider algorithms that can gracefully "spill" to disk. For aggregation, the most important alternative to hashing is an approach based on sorting.
 
-### Alternative: Sorting-Based Aggregation
+### Aggregation of sorted input
 
 Instead of using a hash table to logically bring tuples with the same key together, a sorting-based approach physically rearranges the data. If we sort the entire dataset by the `GROUP BY` key(s), all tuples belonging to the same group will become adjacent to one another in the sorted output. This simple fact allows us to compute aggregates with a single, efficient scan over the sorted data.
 
 The algorithm works like a state machine. It reads one tuple at a time from the sorted input, keeping track of the "current" group's key and its running aggregate values. When it encounters a tuple whose key is different from the current group's key, it knows that the previous group is complete. At that moment, it can emit the final aggregate result for the completed group and then initialize a new group using the data from the tuple it just read.
 
-Let's trace this process with a concrete example. Imagine we have an `Employees` table and we want to run the following query:
+Trace this process with a concrete example. Suppose we have an `Employees` table and we want to run the following query:
 
 ```sql
 SELECT department, COUNT(*)
@@ -791,28 +766,28 @@ The first step is to sort the entire table based on the `GROUP BY` key, which is
 
 Now, the aggregation operator can scan this sorted run. It only needs to maintain two pieces of state: the key of the group it's currently processing (`current_department`) and the running aggregate value (`current_count`).
 
-1.  **Initialize:** `current_department` is `NULL`, `current_count` is `0`.
-2.  **Read Row 1:** `(101, Alice, Engineering)`. The department 'Engineering' is different from `current_department`. This marks the start of a new group.
-    *   Set `current_department = 'Engineering'`.
-    *   Set `current_count = 1`.
-3.  **Read Row 2:** `(103, Charlie, Engineering)`. The department 'Engineering' matches `current_department`. We are still in the same group.
-    *   Increment `current_count` to `2`.
-4.  **Read Row 3:** `(106, Frank, Engineering)`. The department 'Engineering' still matches.
-    *   Increment `current_count` to `3`.
-5.  **Read Row 4:** `(104, Diana, HR)`. The department 'HR' is different from `current_department` ('Engineering'). This signals the end of the 'Engineering' group.
-    *   **Emit Output Row: `('Engineering', 3)`**.
-    *   Start a new group for 'HR'. Set `current_department = 'HR'` and `current_count = 1`.
-6.  **Read Row 5:** `(102, Bob, Sales)`. The department 'Sales' is different from `current_department` ('HR'). The 'HR' group is finished.
-    *   **Emit Output Row: `('HR', 1)`**.
-    *   Start a new group for 'Sales'. Set `current_department = 'Sales'` and `current_count = 1`.
-7.  **Read Row 6:** `(105, Eve, Sales)`. The department 'Sales' matches `current_department`.
-    *   Increment `current_count` to `2`.
-8.  **End of Input:** There are no more rows to read. The last group we were processing ('Sales') is now complete.
-    *   **Emit Output Row: `('Sales', 2)`**.
+1. **Initialize:** `current_department` is `NULL`, `current_count` is `0`.
+2. **Read Row 1:** `(101, Alice, Engineering)`. The department 'Engineering' is different from `current_department`. This marks the start of a new group.
+    * Set `current_department = 'Engineering'`.
+    * Set `current_count = 1`.
+3. **Read Row 2:** `(103, Charlie, Engineering)`. The department 'Engineering' matches `current_department`. We are still in the same group.
+    * Increment `current_count` to `2`.
+4. **Read Row 3:** `(106, Frank, Engineering)`. The department 'Engineering' still matches.
+    * Increment `current_count` to `3`.
+5. **Read Row 4:** `(104, Diana, HR)`. The department 'HR' is different from `current_department` ('Engineering'). This signals the end of the 'Engineering' group.
+    * **Emit Output Row: `('Engineering', 3)`**.
+    * Start a new group for 'HR'. Set `current_department = 'HR'` and `current_count = 1`.
+6. **Read Row 5:** `(102, Bob, Sales)`. The department 'Sales' is different from `current_department` ('HR'). The 'HR' group is finished.
+    * **Emit Output Row: `('HR', 1)`**.
+    * Start a new group for 'Sales'. Set `current_department = 'Sales'` and `current_count = 1`.
+7. **Read Row 6:** `(105, Eve, Sales)`. The department 'Sales' matches `current_department`.
+    * Increment `current_count` to `2`.
+8. **End of Input:** There are no more rows to read. The last group we were processing ('Sales') is now complete.
+    * **Emit Output Row: `('Sales', 2)`**.
 
-This scan-based approach requires very little memory for the aggregation step itself—just enough to hold the state for a single group. The main cost is the initial sort. Crucially, database systems are not limited to in-memory sorting. They employ a technique called *external merge sort* to sort datasets that are far too large to fit in RAM. This algorithm works by making multiple passes over the data, creating smaller, sorted chunks (called "runs") on disk and then progressively merging them into a single sorted output. While a full discussion of external sorting is a topic for another chapter, its existence is what makes sorting-based aggregation a robust and scalable strategy, unlike the simple in-memory hash aggregation in BuzzDB, which fails when memory is exhausted.
+This scan-based approach requires very little memory for the aggregation step itself—just enough to hold the state for a single group. The main cost is the initial sort. Database systems are not limited to in-memory sorting. They employ a technique called *external merge sort* to sort datasets that are far too large to fit in RAM. This algorithm works by making multiple passes over the data, creating smaller, sorted chunks (called "runs") on disk and then progressively merging them into a single sorted output. While a full discussion of external sorting is a topic for another chapter, its existence is what makes sorting-based aggregation a robust and scalable strategy, unlike the simple in-memory hash aggregation in BuzzDB, which fails when memory is exhausted.
 
-### Hashing vs. Sorting: The Trade-offs
+### Space and ordering requirements
 
 We now have two fundamentally different algorithms for aggregation. BuzzDB uses hashing, while many industrial-strength systems can use either hashing or sorting, letting the query optimizer choose the best strategy based on the query, the data, and the system's state. The choice is a classic engineering trade-off, balancing memory usage, I/O patterns, and other performance characteristics.
 
@@ -820,20 +795,20 @@ We now have two fundamentally different algorithms for aggregation. BuzzDB uses 
 
 The most significant difference lies in how the two algorithms use memory.
 
-*   **Hashing:** As we've seen in BuzzDB's `HashAggregationOperator`, memory consumption is directly proportional to the number of distinct groups. The `std::unordered_map<..., FieldVectorHasher> hash_table` on line 992 stores one key-value pair for each unique `GROUP BY` key. This is highly efficient for low-cardinality keys (e.g., `GROUP BY status`, where status is one of a few fixed values) but becomes a liability for high-cardinality keys (e.g., `GROUP BY session_id`).
-*   **Sorting:** The memory required for the final aggregation *scan* is constant and minimal. The main memory consumer is the sort operation itself. A fully in-memory sort would require enough RAM to hold the entire dataset. However, an external sort can operate with a fixed-size memory buffer, using it to create and merge runs on disk. Its memory footprint is therefore determined by the buffer size allocated by the system, not by the cardinality of the data.
+* **Hashing:** As we've seen in BuzzDB's `HashAggregationOperator`, memory consumption is directly proportional to the number of distinct groups. The `std::unordered_map<..., FieldVectorHasher> hash_table` on line 992 stores one key-value pair for each unique `GROUP BY` key. This is highly efficient for low-cardinality keys (e.g., `GROUP BY status`, where status is one of a few fixed values) but becomes a liability for high-cardinality keys (e.g., `GROUP BY session_id`).
+* **Sorting:** The memory required for the final aggregation *scan* is constant and minimal. The main memory consumer is the sort operation itself. A fully in-memory sort would require enough RAM to hold the entire dataset. However, an external sort can operate with a fixed-size memory buffer, using it to create and merge runs on disk. Its memory footprint is therefore determined by the buffer size allocated by the system, not by the cardinality of the data.
 
 **I/O and CPU Patterns**
 
-*   **Hashing:** A simple in-memory hash aggregation performs a single pass over the input data. Its access pattern within the hash table is random, which is fast for in-memory operations. However, if the hash table grows so large that the operating system begins to page it to virtual memory on disk, this random access pattern becomes catastrophically slow, a phenomenon known as thrashing. The CPU cost is dominated by computing hashes for each key and managing the hash table data structure.
-*   **Sorting:** An external sort performs multiple passes over the data, but its I/O is almost entirely sequential—reading unsorted data, writing sorted runs, and reading runs to merge them. Sequential I/O is orders of magnitude faster than random I/O, especially on traditional spinning disks. The final aggregation is also a single sequential scan. The CPU cost is dominated by the comparisons required to sort the data.
+* **Hashing:** A simple in-memory hash aggregation performs a single pass over the input data. Its access pattern within the hash table is random, which is fast for in-memory operations. However, if the hash table grows so large that the operating system begins to page it to virtual memory on disk, this random access pattern becomes catastrophically slow, a phenomenon known as thrashing. The CPU cost is dominated by computing hashes for each key and managing the hash table data structure.
+* **Sorting:** An external sort performs multiple passes over the data, but its I/O is almost entirely sequential—reading unsorted data, writing sorted runs, and reading runs to merge them. Sequential I/O is orders of magnitude faster than random I/O, especially on traditional spinning disks. The final aggregation is also a single sequential scan. The CPU cost is dominated by the comparisons required to sort the data.
 
 **Output Order**
 
 A subtle but important side effect is the order of the results.
 
-*   **Hashing:** The output of a hash-based aggregation is inherently unordered. The final loop in BuzzDB's `open()` method (lines 1018-1030) iterates over the `hash_table`'s elements. The C++ standard provides no guarantee on the iteration order of `std::unordered_map`. If a user submits a query like `SELECT department, COUNT(*) ... GROUP BY department ORDER BY department`, the database must perform the aggregation and then add a completely separate `SortOperator` to the query plan to order the results.
-*   **Sorting:** A sorting-based aggregation produces results that are naturally sorted by the `GROUP BY` key. This is a powerful synergy. For the same query, the database can use a single sort operation to satisfy both the `GROUP BY` and the `ORDER BY` clauses. The aggregation scan is performed on the sorted data, and the results are already in the desired order, eliminating the need for a second, costly sort.
+* **Hashing:** The output of a hash-based aggregation is inherently unordered. The final loop in BuzzDB's `open()` method (lines 1018-1030) iterates over the `hash_table`'s elements. The C++ standard provides no guarantee on the iteration order of `std::unordered_map`. If a user submits a query like `SELECT department, COUNT(*) ... GROUP BY department ORDER BY department`, the database must perform the aggregation and then add a completely separate `SortOperator` to the query plan to order the results.
+* **Sorting:** A sorting-based aggregation produces results that are naturally sorted by the `GROUP BY` key. This is a powerful synergy. For the same query, the database can use a single sort operation to satisfy both the `GROUP BY` and the `ORDER BY` clauses. The aggregation scan is performed on the sorted data, and the results are already in the desired order, eliminating the need for a second, costly sort.
 
 The following table summarizes these trade-offs:
 
@@ -847,7 +822,7 @@ The following table summarizes these trade-offs:
 
 For a simple educational database like BuzzDB, implementing hash aggregation first is a sensible choice. It's conceptually clean and performs very well on smaller datasets with low-cardinality groups. But for a system to be robust, it must be prepared for the worst-case scenario. Sorting-based aggregation provides that robustness, ensuring that queries can complete successfully even when the data is much larger than memory.
 
-### Beyond Aggregation: Duplicate Elimination
+### Duplicate elimination
 
 The algorithmic patterns of hashing and sorting are not limited to `GROUP BY` queries. They are fundamental tools for any set-oriented operation. The most common of these is duplicate elimination, as requested by the `SELECT DISTINCT` clause in SQL.
 
@@ -855,8 +830,8 @@ Consider the query `SELECT DISTINCT department, manager FROM Employees`. The goa
 
 Because the problems are the same, the solutions are the same:
 
-1.  **Hashing-Based Duplicate Elimination:** The operator maintains an in-memory hash set. For each input tuple, it attempts to insert it into the set. If the insertion succeeds, the tuple is a new, unique value, and it is passed along as output. If the tuple is already in the set, the insertion fails, and the input tuple is discarded as a duplicate.
-2.  **Sorting-Based Duplicate Elimination:** The operator first sorts the entire input stream based on all the relevant columns. Then, it performs a linear scan. It keeps track of the last unique tuple it emitted. If the current input tuple is identical to the last one, it's a duplicate and is discarded. If it's different, it's a new unique value, so it is emitted, and the operator updates its state to remember it as the "last seen" tuple.
+1. **Hashing-Based Duplicate Elimination:** The operator maintains an in-memory hash set. For each input tuple, it attempts to insert it into the set. If the insertion succeeds, the tuple is a new, unique value, and it is passed along as output. If the tuple is already in the set, the insertion fails, and the input tuple is discarded as a duplicate.
+2. **Sorting-Based Duplicate Elimination:** The operator first sorts the entire input stream based on all the relevant columns. Then, it performs a linear scan. It keeps track of the last unique tuple it emitted. If the current input tuple is identical to the last one, it's a duplicate and is discarded. If it's different, it's a new unique value, so it is emitted, and the operator updates its state to remember it as the "last seen" tuple.
 
 `UNION ALL` passes through the rows of both inputs, duplicates included. `UNION` owes us only one copy of each row. A hash set lets us emit the first copy immediately, but we must remember it in case another turns up much later. Sorting puts copies side by side at the cost of waiting for the sort to finish.
 
@@ -884,13 +859,13 @@ The regional report has much the same choice. We can keep a hash table of runnin
 
 **Partial aggregate.** A summary of part of the input that can be combined with another summary. A sum and a count together are enough to combine averages correctly.
 
-### When results are ready
+### Conditions for returning a result
 
 **Hash aggregation.** Looking up a group's state in a hash table for each input row. Its memory needs depend on how many different keys it sees.
 
 **Blocking operator.** An operator that must finish consuming its input before producing its first result. BuzzDB's [hash aggregation](#ch13-hashaggregationoperator-open-986-1031) does that work in `open`.
 
-**Streaming aggregation.** Completing a group as soon as its last row is known. Input ordered by the grouping key supplies that guarantee at a key change.
+**Streaming aggregation.** Completing a group as soon as its last row is known. Input ordered by the grouping key supplies that guarantee at a change.
 
 ## Exercises
 
@@ -910,25 +885,32 @@ Rows arrive as `(east, 4), (west, 6), (east, -2), (west, 6)`. Both names hash to
 
 ### Waiting for the first total
 
-A file has 100 groups of 50 rows each. A streaming aggregator receives the groups in key order and needs one row of lookahead to notice a key change. Compare it with [BuzzDB's blocking operator](#ch13-hashaggregationoperator-open-986-1031) on the same input.
+A file has 100 groups of 50 rows each. A streaming aggregator receives the groups in key order and needs one row of lookahead to notice a change. Compare it with [BuzzDB's blocking operator](#ch13-hashaggregationoperator-open-986-1031) on the same input.
 
 1. After how many successful child pulls can each offer its first final total?
 2. The client now wants only the largest total. Can it safely stop after the first group? Give a counterexample and distinguish early output from early termination.
 
+### Cumulative Problem: A correction to the report
+
+A clerk asks for totals by product for sales strictly greater than 10 dollars. The file contains `(A, 6), (A, 6), (B, 13), (B, 4)`.
+
+1. Compute the result of selecting before grouping. Compute the result of grouping first and keeping totals over 10. Which result can the v024 index supply by itself?
+2. Suppose the amount 13 is corrected to 9. Specify how a stored copy of the requested report must change. What extra fact about a group would let us decide when to remove its entry?
+
 ## Recommended Papers
 
-### When a sort can shrink its input
+### Combining groups during a sort
 
 [Efficient Sorting, Duplicate Removal, Grouping, and Aggregation](https://doi.org/10.1145/3568027)
 
 Thanh Do, Goetz Graefe, and Jeffrey F. Naughton. *ACM Transactions on Database Systems*, 2022.
 
-Find where duplicate removal or grouping can take place during a sort. What happens to the temporary runs if almost all parcels belong to one depot?
+If an intermediate run contains several records for one group, their partial sums can be combined before the next merge. No such combination is justified if the caller wants the original records.
 
-### The shape of an intermediate result
+### Intermediate results in a query plan
 
 [Query Evaluation Techniques for Large Databases](https://doi.org/10.1145/152610.152611)
 
 Goetz Graefe. *ACM Computing Surveys*, 1993.
 
-Compare hash partitioning and sorting when the next operator also wants depot order. Which work might that operator inherit for free?
+A request for the groups in key order may require a sort after hashing. Sorting the input instead can provide the order for grouping and for the subsequent operation.

@@ -1,0 +1,26 @@
+<link rel="stylesheet" href="../../static/structures.css">
+<aside class="lab" id="$sid" data-chapter="$chapter" data-number="$number" aria-labelledby="lab-title" hidden>
+  <div class="lab-top">
+    <strong id="lab-title">@icon($symbol) $title</strong>
+    <select id="lab-example" aria-label="Example"></select>
+  </div>
+  <div class="lab-transport">
+    <div class="lab-buttons">
+      <button id="lab-first" title="Return to start" aria-label="Return to start">@icon(SkipBack)</button>
+      <button id="lab-back" title="Previous operation" aria-label="Previous operation">@icon(StepBack)</button>
+      <button id="lab-play" title="Play" aria-label="Play">@icon(Play)@icon(Pause)</button>
+      <button id="lab-next" title="Next operation" aria-label="Next operation">@icon(StepForward)</button>
+      <button id="lab-last" title="Jump to end" aria-label="Jump to end">@icon(SkipForward)</button>
+    </div>
+    <input id="lab-progress" type="range" min="0" aria-label="Operation number">
+    <output id="lab-position" for="lab-progress"></output>
+  </div>
+  $controls
+  <div class="lab-foot">
+    <span id="lab-note" role="status"></span>
+    <a id="lab-source">@icon(CodeXml) <span></span></a>
+  </div>
+</aside>
+<script defer src="../../static/$model.js"></script>
+$extension
+<script defer src="../../static/$reader-reader.js"></script>

@@ -1,8 +1,14 @@
 # Chapter 18: Write-Ahead Logging: Log Records, LSNs, and PageLSN
 
-Write-ahead logging lets BuzzDB commit a transaction while some of its pages are still in memory. Log sequence numbers tie the history of a change to the copy of the page on disk.
+A transaction may commit before any of the pages it has changed are written to disk. A page may be written to disk before the transaction that changed it commits. We should like to take both liberties.
 
-## The Limits of Shadow Paging
+We shall determine what must be recorded in a log to permit them. By numbering the log records and putting one of the numbers on each changed page, we can tell when the page may be written. We shall see why one liberty may oblige us to redo work and the other to undo it.
+
+> #### What changed in BuzzDB?
+>
+> In [v053](../chapter17/chapter.md#ch17-recoverymanager-pageforwrite-821-838) we preserve the old page. In v057 we may overwrite it, provided the [log records for its changes](#ch18-buffermanager-forcelogbeforepage-1061-1093) have reached storage first. The page number tells us where to write. The page LSN tells us how much of the log must precede the write.
+
+## Writes required by shadow paging
 
 The ticket agent needs to know that Garcia's reservation will survive a crash. She has no particular interest in whether the seat page has made it to disk yet.
 
@@ -12,19 +18,19 @@ To see which writes we can put off, it helps to account for the ones shadow pagi
 
 See [`commit` (Chapter 17, lines 789-810)](../chapter17/chapter.md#ch17-recoverymanager-commit-789-810) and [`pageForWrite` (Chapter 17, lines 821-838)](../chapter17/chapter.md#ch17-recoverymanager-pageforwrite-821-838).
 
-### A Quick Review: Atomic Commits via Copy-on-Write
+### Commit by replacement of the root
 
 To understand the performance trade-offs, let's first revisit how BuzzDB's shadow paging implementation works. The entire process hinges on the idea of **copy-on-write (COW)**. When a transaction needs to modify a page for the first time, it can't just grab the page from the buffer pool and start changing bytes. Doing so would risk corrupting the on-disk state if a crash occurred.
 
 Instead, the `RecoveryManager` intervenes. When the buffer manager requests a page for a write operation, it calls [`RecoveryManager::pageForWrite` (Chapter 17, lines 821-837)](../chapter17/chapter.md#ch17-recoverymanager-pageforwrite-821-838). This method is the gatekeeper for all modifications.
 
-The logic is straightforward. If the transaction has already modified this logical page, a shadow copy must already exist, and the system simply returns a pointer to it. If this is the first time the page is being written to within this transaction, the manager calls `createShadowPage`. This function allocates a brand new physical page on disk, copies the contents of the original page into it, and records the mapping: this logical page ID is now represented by this new physical page ID for the duration of the transaction.
+If the transaction has already modified this logical page, a shadow copy must already exist, and the system simply returns a pointer to it. If this is the first time the page is being written to within this transaction, the manager calls `createShadowPage`. This function allocates a brand new physical page on disk, copies the contents of the original page into it, and records the mapping: this logical page ID is now represented by this new physical page ID for the duration of the transaction.
 
 This process repeats for every unique page the transaction touches. A transaction that updates a thousand different customer records, each on a different page, will create a thousand new shadow pages. The original data pages remain untouched on disk, serving as a consistent snapshot of the database from before the transaction began.
 
 At commit, [`RecoveryManager::commit` (Chapter 17, lines 789-799)](../chapter17/chapter.md#ch17-recoverymanager-commit-789-810) publishes the new mapping. `writePageTable` writes the mappings first. `writeRoot` switches the root to the new table. The design relies on that switch being atomic and on the new pages and mapping reaching stable storage before the switch becomes durable.
 
-### The Performance Problem: I/O and Fragmentation
+### Page writes and fragmentation
 
 The copy-on-write strategy is conceptually clean, but it imposes a heavy I/O burden on the system. This cost manifests in two primary ways: high write amplification during the transaction and severe disk fragmentation over time.
 
@@ -32,11 +38,11 @@ First, consider the I/O cost of the commit itself. A transaction that modifies a
 
 Second, and more subtly, the copy-on-write approach leads to a crippling long-term problem: **data fragmentation**. When a database table is first created, its pages are often laid out contiguously on disk. For example, logical pages 1, 2, 3, and 4 of a `users` table might be stored in physical disk blocks 101, 102, 103, and 104. This is ideal for performance. A full table scan can be satisfied by a single, fast, sequential read operation that sweeps across these adjacent blocks.
 
-Shadow paging destroys this locality. Let's trace what happens:
+Shadow paging destroys this locality. Trace what happens:
 
-1.  **Initial State:** Logical pages `1..4` are physically located at `101..104`. A scan is fast.
-2.  **Transaction A:** Updates a record on logical page 2. A shadow page is created at a new, free disk block, say block 567. On commit, the new page table maps logical page 2 to physical page 567. The physical layout is now `101, 567, 103, 104`.
-3.  **Transaction B:** Updates a record on logical page 4. A shadow page is created at block 912. On commit, the new page table maps logical page 4 to physical page 912. The physical layout is now `101, 567, 103, 912`.
+1. **Initial State:** Logical pages `1..4` are physically located at `101..104`. A scan is fast.
+2. **Transaction A:** Updates a record on logical page 2. A shadow page is created at a new, free disk block, say block 567. On commit, the new page table maps logical page 2 to physical page 567. The physical layout is now `101, 567, 103, 104`.
+3. **Transaction B:** Updates a record on logical page 4. A shadow page is created at block 912. On commit, the new page table maps logical page 4 to physical page 912. The physical layout is now `101, 567, 103, 912`.
 
 After just two small updates, our once-contiguous table is scattered across the disk. A query that needs to scan the `users` table can no longer issue a single sequential read. Instead, the disk head must seek to block 101, then jump to 567, then jump to 103, then jump to 912. These seeks, especially on spinning hard drives, are orders of magnitude slower than sequential reads. The performance of analytical queries, backups, and any other operation that reads large amounts of data degrades over time.
 
@@ -50,7 +56,7 @@ The following table summarizes the performance trade-off. We compare shadow pagi
 
 The table makes the dilemma clear. For performance, we want the characteristics in the right-hand column. We want to avoid rewriting the page table on every commit and preserve the physical locality of our data on disk. But the in-place update strategy, as it stands, is not safe. It sacrifices the atomicity and durability guarantees that are the bedrock of a reliable database.
 
-### The Goal: Safe and Fast In-Place Updates
+### Recovery after overwriting pages
 
 This brings us to the central challenge of this chapter. Our goal is to achieve the performance benefits of in-place updates while retaining the strict correctness guarantees of shadow paging. We want to be able to overwrite a data page directly in its original location, knowing that we can recover from a system crash at any moment—even halfway through the physical write operation.
 
@@ -64,19 +70,15 @@ This is the motivation for a **write-ahead log (WAL)**. The log is an append-onl
 
 #### Check Your Understanding
 
-1.  A transaction modifies a single byte in each of 500 distinct 4 KB pages. Using BuzzDB's shadow paging implementation, roughly how much data must be written to disk to commit this transaction? Assume the database's page table is 1 MB in size.
-2.  Describe a workload (i.e., a pattern of reads and writes) where the data fragmentation caused by shadow paging would be particularly damaging to performance. Describe a different workload where its effects might be less severe.
-3.  Why is the `writeRoot` operation in BuzzDB's `commit` method so critical for atomicity? What would happen if a crash occurred immediately after `writePageTable` completed but before `writeRoot` began?
+1. A transaction modifies a single byte in each of 500 distinct 4 KB pages. Using BuzzDB's shadow paging implementation, roughly how much data must be written to disk to commit this transaction? Assume the database's page table is 1 MB in size.
+2. Describe a workload (i.e., a pattern of reads and writes) where the data fragmentation caused by shadow paging would be particularly damaging to performance. Describe a different workload where its effects might be less severe.
+3. Why is the `writeRoot` operation in BuzzDB's `commit` method so critical for atomicity? What would happen if a crash occurred immediately after `writePageTable` completed but before `writeRoot` began?
 
-## The Write-Ahead Logging Protocol
+## Write-ahead logging
 
-In our previous implementation using shadow paging, we achieved atomicity and durability through a clever, if somewhat blunt, instrument. By never modifying data in place, we ensured that a transaction either completed fully by atomically swapping a new root pointer, or it effectively never happened, leaving the old, consistent version of the database untouched. This "never-modify-in-place" strategy is simple to reason about and provides strong safety guarantees.
+Suppose three bookings change three records on one page. To commit each by shadow paging we may have to write three successive versions of the page. Yet if all three bookings survive, we shall want only the last version.
 
-However, this safety comes at a significant performance cost. Consider a transaction that updates a handful of records, each residing on a different 8 KB page. To commit this transaction, our shadow paging system had to write out a complete copy of *each* of those modified pages to new locations on disk. If the transaction modified 100 different pages, it would trigger 100 separate, potentially random, disk writes. This is inefficient. The database is doing a large amount of I/O work just to change a few bytes. Furthermore, if these pages are scattered across the database file, the disk's read/write head might have to physically move all over the platter, a slow mechanical process known as seeking. Even on modern solid-state drives (SSDs) that have no moving parts, random writes are typically slower and more taxing on the hardware than sequential writes.
-
-This inefficiency points to a fundamental coupling in the shadow paging design: the act of making a change durable is tied directly to writing the modified data pages themselves. To improve performance, we need to sever this connection. We need a way to make transactions durable quickly, without waiting for numerous, slow, random page writes to complete. This is the core motivation for a new approach: **Write-Ahead Logging (WAL)**. The central idea is to stop writing full pages to commit a change and instead write a small, sequential log that simply *describes* the change.
-
-Source excerpts:
+Record the changes in order in a **log**. We can then commit a booking by making its log records durable. This permits us to defer the page write. It does not oblige us to defer it. If the buffer manager needs the frame earlier, we must decide whether it is safe to write the page.
 
 #### `struct LogRecord` in `57-buzzdb.cpp:726-738` <a id="ch18-struct-logrecord-726-738"></a>
 
@@ -183,7 +185,7 @@ Implements the new, fast commit logic under WAL. A transaction is made durable s
 1194	    }
 ```
 
-### An Append-Only History of Changes
+### An append-only log
 
 At its heart, a write-ahead log is just a file—a journal that records a history of all changes made to the database. Every time a transaction modifies data, it doesn't immediately force the modified page to disk. Instead, it first generates a small data structure called a **log record** that describes the operation in detail: which transaction performed the change, what page and slot were affected, and what the data looked like before and after. This log record is then appended to the end of the log file.
 
@@ -197,20 +199,17 @@ The `LogManager` maintains a `next_lsn`, a monotonically increasing integer that
 
 By maintaining this simple, sequential history, the database can now modify pages in its in-memory buffer pool with confidence. The "truth" of what has happened is no longer defined by the state of the data pages on disk, but by the contents of the log. If the system crashes, it can consult this log to reconstruct the correct state of the database, re-applying changes from committed transactions and undoing changes from incomplete ones.
 
-### The Anatomy of a Log Record
+### Contents of a log record
 
 For the log to serve as a reliable history for recovery, each log record must be a self-contained description of a single database change. It needs to contain all the information necessary to both re-apply (redo) the change and to reverse (undo) it.
 
-BuzzDB's [`LogRecord` (lines 726-734)](#ch18-struct-logrecord-726-738) struct captures this necessary information. Let's dissect its structure to understand the role of each field.
+BuzzDB's [`LogRecord` (lines 726-734)](#ch18-struct-logrecord-726-738) struct captures this necessary information. Consider its structure to understand the role of each field.
 
 A log record for a tuple modification can be visualized as a structured entry containing several key pieces of information:
 
-```
-  +-----+-------------+---------+----------+---------+---------+----------------+---------------+
-  | LSN |    Type     | Txn ID  | Table ID | Page ID | Slot ID |  Before-Image  |  After-Image  |
-  +-----+-------------+---------+----------+---------+---------+----------------+---------------+
-  | 101 |   UPDATE    |    T1   |    1     |    42   |    3    | (old tuple data) | (new tuple data)|
-  +-----+-------------+---------+----------+---------+---------+----------------+---------------+
+```scheme route
+Record 101 | Location | Change
+UPDATE by T1 | Table 1, page 42, slot 3 | Before and after images
 ```
 
 - **`lsn`**: The Log Sequence Number, a unique and ever-increasing identifier assigned by the `LogManager`. It defines the record's place in history.
@@ -229,9 +228,9 @@ Not every log record needs both a before-image and an after-image. The required 
 | `DELETE`        | **Required**                  | Not needed                  | Redo: Re-delete the tuple. Undo: Re-insert the before-image.         |
 | `COMMIT`        | Not needed                    | Not needed                  | Marks the point where a transaction's changes become permanent.      |
 
-This design ensures that each log record for a data modification is a complete, logical description of a change. The `LogManager`'s `serialize` and `parse` methods are responsible for writing and reading these fields to and from the text-based log file, carefully handling which images are present based on the record type. With this structure, the log becomes a powerful tool, enabling the database to reliably travel backward or forward in its history to restore consistency after any failure.
+This design ensures that each log record for a data modification is a complete, logical description of a change. The `LogManager`'s `serialize` and `parse` methods are responsible for writing and reading these fields to and from the text-based log file, carefully handling which images are present based on the record type. With this structure, the log becomes a tool, enabling the database to reliably travel backward or forward in its history to restore consistency after any failure.
 
-### The Golden Rule of WAL
+### Ordering log writes and page writes
 
 We have established that the log provides a history of changes, allowing us to update data pages in memory without immediately writing them to disk. This is a powerful performance optimization, but it also introduces a significant danger. What happens if the system writes a modified ("dirty") data page to disk, and then crashes before the corresponding transaction commits? The database file on disk would now contain uncommitted data, violating the principle of atomicity.
 
@@ -239,7 +238,7 @@ To prevent this and other consistency problems, all WAL-based systems are built 
 
 > **A modified data page cannot be written to durable storage before all log records describing changes on that page have been written to durable storage.**
 
-Let's break down what this means. Imagine a transaction updates a tuple on Page 42. This action generates a log record, say with LSN 101. The change is applied to the copy of Page 42 in the buffer pool, making it "dirty." At some later time, the buffer manager might decide to evict Page 42 to make room for another page. To do this, it must first write the dirty Page 42 to the database file on disk.
+Suppose an update to page 42 has log sequence number 101. The copy of the page in the buffer pool now contains the change. If the buffer manager wants to reuse the frame, it must arrange to write the dirty page first.
 
 The Golden Rule dictates that before this write of Page 42 can even begin, the system *must* first ensure that log record LSN 101 (and all records before it) has been successfully written and flushed to the log file on disk.
 
@@ -272,21 +271,21 @@ void syncLogFile() {
 
 The `forceUpTo` method takes all pending log records up to the specified `lsn`, writes them to the log file, and then calls `syncLogFile`. This wrapper around the `fsync` system call is the key. It instructs the operating system to flush all buffered data for the log file from its own in-memory caches all the way down to the physical storage device. Only when `fsync` returns can the database be certain that the log records are truly durable. This strict adherence to the Golden Rule is the foundation of correctness for any database system that updates pages in place.
 
-### Durability at Commit Time
+### The commit rule
 
 The introduction of a write-ahead log fundamentally redefines what it means for a transaction to be durable. In our shadow paging system, a transaction was durable only after all of its modified pages were written to new locations and the root pointer was updated—a process involving potentially many slow, random writes. With WAL, the definition of durability becomes much simpler and far more efficient.
 
 **A transaction is considered durable the moment its `COMMIT` log record is successfully flushed to the log file on disk.**
 
-This is a profound shift. The database no longer needs to wait for data pages to be written. The commit operation, which is on the critical path for application performance, is now reduced to a single, small, sequential write to the log. The actual, much slower, process of writing the dirty data pages back to the main database file can happen lazily, in the background, at the buffer manager's convenience.
+If the log is durable through the commit record, deferring a data page need not defer the acknowledgment. There may be earlier log records to force as well. Conversely, a single write of the log can complete the durability requirement of several transactions.
 
-Let's examine BuzzDB's new [`RecoveryManager::commit` (lines 1167-1193)](#ch18-recoverymanager-commit-1167-1194) method to see this principle in action.
+Consider BuzzDB's new [`RecoveryManager::commit` (lines 1167-1193)](#ch18-recoverymanager-commit-1167-1194) method to see this principle in action.
 
-The logic is remarkably clean and efficient:
-1.  A `LogRecord` of type `COMMIT` is created for the current transaction.
-2.  This record is appended to the `LogManager`'s in-memory buffer, which assigns it a new LSN (`commit_lsn`).
-3.  The `forceLogUpTo(commit_lsn)` method is called. This is the moment of truth. This call blocks until the `COMMIT` record, and any preceding log records from the same transaction, have been physically written to the log file on disk.
-4.  Once `forceLogUpTo` returns, the transaction is durable. The `RecoveryManager` can now release the transaction's locks, clean up its internal state, and report success to the client.
+The logic is clean and efficient:
+1. A `LogRecord` of type `COMMIT` is created for the current transaction.
+2. This record is appended to the `LogManager`'s in-memory buffer, which assigns it a new LSN (`commit_lsn`).
+3. The `forceLogUpTo(commit_lsn)` method is called. This is the moment of truth. This call blocks until the `COMMIT` record, and any preceding log records from the same transaction, have been physically written to the log file on disk.
+4. Once `forceLogUpTo` returns, the transaction is durable. The `RecoveryManager` can now release the transaction's locks, clean up its internal state, and report success to the client.
 
 The contrast with the commit logic required for shadow paging is stark.
 
@@ -299,21 +298,23 @@ The diagnostic message printed by BuzzDB's `commit` method makes this distinctio
 
 #### Check Your Understanding
 
-1.  A transaction updates a student's grade, then deletes a course enrollment, and finally commits. At a minimum, how many log records are generated for this transaction, and what would their `LogRecordType` be? Which of these records would contain a `before_tuple` and which would contain an `after_tuple`?
-2.  Explain the "Golden Rule of WAL" in your own words. What specific kind of database corruption does it prevent?
-3.  Consider two transactions. T1 updates 1,000 records, each on a different page. T2 is a read-only transaction. In a WAL system like BuzzDB, which transaction would you expect to have a faster commit time? Why? How would your answer differ in a shadow paging system?
+1. A transaction updates a student's grade, then deletes a course enrollment, and finally commits. At a minimum, how many log records are generated for this transaction, and what would their `LogRecordType` be? Which of these records would contain a `before_tuple` and which would contain an `after_tuple`?
+2. Explain the "Golden Rule of WAL" in your own words. What specific kind of database corruption does it prevent?
+3. Consider two transactions. T1 updates 1,000 records, each on a different page. T2 is a read-only transaction. In a WAL system like BuzzDB, which transaction would you expect to have a faster commit time? Why? How would your answer differ in a shadow paging system?
 
 With the fundamental protocol of write-ahead logging established, we can now turn our attention to the most critical application of the log: recovering the database after a crash. The log records we so carefully write are meaningless if we don't have a robust algorithm to interpret them and restore the database to a consistent state.
 
-## Log Sequence Numbers: The Log's Coordinate System
+> #### True or false?
+>
+> Forcing an update record to the log makes the transaction that issued it committed.
+>
+> **False.** Eviction may force the update while the transaction is still running. A commit record is a separate assertion.
 
-In our previous implementation using shadow paging, we achieved atomicity and durability through a clever, if somewhat blunt, instrument. By never modifying data in place, we ensured that a transaction either completed fully by atomically swapping a new root pointer, or it effectively never happened, leaving the old, consistent version of the database untouched. This "never-modify-in-place" strategy is simple to reason about and provides strong safety guarantees.
+## Log sequence numbers
 
-However, as we move to a system that modifies pages in place for better performance, we inherit a new set of challenges. The central principle we must now uphold is the Write-Ahead Logging (WAL) protocol: the description of a change (the log record) must be written to durable storage *before* the change itself (the modified data page) is written. This rule is simple to state, but enforcing it requires a precise and reliable mechanism for tracking the state of the system.
+The instruction to write the log first has an omitted qualification. How much of the log? Records for other pages may be arriving while we decide whether to write this one.
 
-Consider the `BufferManager`. Its primary job is to manage the cache of pages in memory. At any moment, it might need to evict a "dirty" page—one that has been modified in memory but not yet written back to disk—to make room for a new page. Before it can write that dirty page, it must ask a critical question: "Is the log record that describes the change on this page safely on disk yet?" If the `BufferManager` doesn't have a way to answer this, it cannot safely enforce the WAL protocol. It might flush a page to disk whose corresponding log record only exists in a volatile memory buffer, creating a window for data corruption if a crash occurs.
-
-Source excerpts:
+Number the records in log order. With a page keep the number of the last change reflected in that copy of the page. A single comparison with the end of the durable log now answers the buffer manager's question. Later changes to other pages are immaterial.
 
 #### `LSN, PageHeader` in `57-buzzdb.cpp:227-247` <a id="ch18-lsn-pageheader-227-247"></a>
 
@@ -345,7 +346,7 @@ Introduces the `LSN` (Log Sequence Number) type definition and the new `page_lsn
 
 #### `RecoveryManager::stageRecord` in `57-buzzdb.cpp:1343-1376` <a id="ch18-recoverymanager-stagerecord-1343-1376"></a>
 
-Shows the critical step where a data page is 'stamped' with history. When a change is logged, this function takes the new log record's LSN and sets it as the `pageLSN` on the modified page in the buffer pool.
+Shows the step where a data page is 'stamped' with history. When a change is logged, this function takes the new log record's LSN and sets it as the `pageLSN` on the modified page in the buffer pool.
 
 ```cpp {1362-1365}
 1343	    void stageRecord(LogRecordType type,
@@ -424,9 +425,9 @@ This is the direct implementation of the Write-Ahead Logging protocol's main rul
 1093	}
 ```
 
-To solve this, the database needs a coordinate system—a way to give every change a unique address and to stamp every page with the address of the last change it received. This allows different components, like the `BufferManager` and the `LogManager`, to coordinate their actions without ambiguity. This coordinate system is built upon a simple but powerful concept: the Log Sequence Number, or LSN.
+To solve this, the database needs a coordinate system—a way to give every change a unique address and to stamp every page with the address of the last change it received. This allows different components, like the `BufferManager` and the `LogManager`, to coordinate their actions without ambiguity. This coordinate system is built upon a concept: the Log Sequence Number, or LSN.
 
-### What is a Log Sequence Number (LSN)?
+### Positions in the log
 
 A Log Sequence Number (LSN) is a unique, monotonically increasing number assigned to every log record. Think of it as the primary key for the log file. If the log is the official history book of the database, the LSN is the page number. Just as page 250 of a book comes after page 249, the change described by LSN 250 is guaranteed to have occurred after the change described by LSN 249. This property establishes a total ordering of all modifications across the entire database system.
 
@@ -436,11 +437,11 @@ In BuzzDB, the implementation of an LSN is straightforward. It is defined as a 6
 
 A 64-bit integer can represent over 18 quintillion unique values. If our database generated one billion log records per second, it would still take over 580 years to run out of LSNs. This simple `typedef` provides a robust foundation for our entire logging and recovery mechanism. Every time a new log record is generated, it is assigned the next available LSN, creating an unbroken, ever-advancing timeline of database history.
 
-### Stamping Pages with History: The `pageLSN`
+### The `pageLSN` of a page
 
 Having a coordinate system for the log is only half the battle. We also need a way to connect the data pages themselves to this timeline. A data page sitting in the buffer pool is a snapshot of some version of the data, but which version? How does it relate to the history captured in the log?
 
-The answer lies in a crucial piece of metadata stored directly in the header of every data page: the `pageLSN`. This field records the LSN of the most recent log record that describes a modification to that specific page. It acts as a version stamp, permanently linking the state of the page's content to a precise point in the log's history.
+The answer lies in a piece of metadata stored directly in the header of every data page: the `pageLSN`. This field records the LSN of the most recent log record that describes a modification to that specific page. It acts as a version stamp, permanently linking the state of the page's content to a precise point in the log's history.
 
 BuzzDB adds this field directly to the [`PageHeader` (lines 243-246)](#ch18-lsn-pageheader-227-247) structure.
 
@@ -448,46 +449,46 @@ When a new page is created, its `page_lsn` is initialized to 0, indicating it ha
 
 The `pageLSN` effectively answers the question, "How up-to-date is this page?" A page with a `pageLSN` of 175 is more recent than one with a `pageLSN` of 150. More importantly, it tells the system exactly which log record to consult to understand the latest change made to this page. This direct link between a page's state and the log's history is the cornerstone of how the WAL protocol is implemented.
 
-### How a Page Gets Its `pageLSN`
+### Setting the `pageLSN`
 
-The process of stamping a page with an LSN is a critical, carefully orchestrated step that occurs at the very moment a page is modified. This responsibility falls to the `RecoveryManager`, which acts as the central coordinator for logging transactional changes. Let's trace the lifecycle of an update to see exactly when and how a page's `pageLSN` is set.
+The process of stamping a page with an LSN is a critical, carefully orchestrated step that occurs at the very moment a page is modified. This responsibility falls to the `RecoveryManager`, which acts as the central coordinator for logging transactional changes. Trace the lifecycle of an update to see exactly when and how a page's `pageLSN` is set.
 
 When a high-level operation like a tuple update occurs, the system eventually calls [`RecoveryManager::stageRecord` (lines 1343-1364)](#ch18-recoverymanager-stagerecord-1343-1376). This function is responsible for creating the log record and ensuring the affected page is correctly marked.
 
 The sequence of events here is vital:
 
-1.  **Create the Log Record:** A `LogRecord` object is constructed in memory, containing all the information needed to redo or undo the change (e.g., the "before" and "after" images of the tuple).
-2.  **Append to the Log:** The record is passed to the `LogManager`'s `append` method. This method adds the record to an in-memory log buffer and, most importantly, assigns it the next available LSN. This new LSN is returned and stored in the `record_lsn` variable.
-3.  **Fetch the Page:** The `RecoveryManager` asks the `BufferManager` for a reference to the page that was just modified. This page resides in the buffer pool.
-4.  **Stamp the Page:** The `setPageLSN` method is called on the page object, updating its header with the `record_lsn` that was just generated.
+1. **Create the Log Record:** A `LogRecord` object is constructed in memory, containing all the information needed to redo or undo the change (e.g., the "before" and "after" images of the tuple).
+2. **Append to the Log:** The record is passed to the `LogManager`'s `append` method. This method adds the record to an in-memory log buffer and, most importantly, assigns it the next available LSN. This new LSN is returned and stored in the `record_lsn` variable.
+3. **Fetch the Page:** The `RecoveryManager` asks the `BufferManager` for a reference to the page that was just modified. This page resides in the buffer pool.
+4. **Stamp the Page:** The `setPageLSN` method is called on the page object, updating its header with the `record_lsn` that was just generated.
 
 At this point, the in-memory version of the page is now inextricably linked to the in-memory version of the log record. The page's header declares, "My current state reflects the change described by log record `record_lsn`."
 
-#### A Worked Example: Tracing an Update
+#### A trace of an update
 
-To make this concrete, let's walk through a scenario. Imagine a transaction needs to update a customer's phone number. The relevant tuple is on Page 42.
+The customer has changed telephone numbers. The record to be corrected is on page 42.
 
 **Initial State:**
 
-*   Page 42 is in the buffer pool. Its content is clean (matches disk) and its `pageLSN` is **50**, from a previous transaction.
-*   The `LogManager` has already assigned LSNs up to 94. The next LSN it will assign is **95**.
-*   The `LogManager`'s `flushedLSN` (the highest LSN known to be on disk) is **80**.
+* Page 42 is in the buffer pool. Its content is clean (matches disk) and its `pageLSN` is **50**, from a previous transaction.
+* The `LogManager` has already assigned LSNs up to 94. The next LSN it will assign is **95**.
+* The `LogManager`'s `flushedLSN` (the highest LSN known to be on disk) is **80**.
 
 **Action:** A transaction executes an `UPDATE` statement that modifies the tuple on Page 42. This triggers a call to `RecoveryManager::stageRecord`.
 
 **Step-by-Step Trace:**
 
-1.  **Log Record Creation:** `stageRecord` creates an `UPDATE` log record. This record contains the transaction ID, the location of the change (table ID, page ID 42, slot ID), and the before/after images of the tuple.
+1. **Log Record Creation:** `stageRecord` creates an `UPDATE` log record. This record contains the transaction ID, the location of the change (table ID, page ID 42, slot ID), and the before/after images of the tuple.
 
-2.  **LSN Assignment:** The `LogManager::append` method is called with this new record.
-    *   The `LogManager` appends the record to its internal buffer.
-    *   It assigns the next available LSN, **95**, to this record.
-    *   It returns `95`. The `record_lsn` variable inside `stageRecord` now holds the value `95`.
+2. **LSN Assignment:** The `LogManager::append` method is called with this new record.
+    * The `LogManager` appends the record to its internal buffer.
+    * It assigns the next available LSN, **95**, to this record.
+    * It returns `95`. The `record_lsn` variable inside `stageRecord` now holds the value `95`.
 
-3.  **Page Stamping:** The `stageRecord` function now executes `page->setPageLSN(record_lsn)`.
-    *   It gets a reference to Page 42 from the buffer pool.
-    *   It updates the `page_lsn` field in the header of Page 42 from `50` to **`95`**.
-    *   The page is also marked as dirty in the buffer pool, indicating its in-memory content is now different from its on-disk version.
+3. **Page Stamping:** The `stageRecord` function now executes `page->setPageLSN(record_lsn)`.
+    * It gets a reference to Page 42 from the buffer pool.
+    * It updates the `page_lsn` field in the header of Page 42 from `50` to **`95`**.
+    * The page is also marked as dirty in the buffer pool, indicating its in-memory content is now different from its on-disk version.
 
 **Final State (in memory):**
 
@@ -499,64 +500,61 @@ To make this concrete, let's walk through a scenario. Imagine a transaction need
 | `LogManager` `flushedLSN` | 80                  | 80 (no flush has occurred yet) |
 | Log Buffer                | Contains LSNs up to 94 | Contains LSNs up to **95**   |
 
-The debug output from BuzzDB confirms this exact flow:
+Suppose the log has been forced through LSN 80. The update leaves the following inequality.
 
+```lab wal 1
+Write order for page 42
+LSN | Page in memory | Forced log | Page on disk
+Through | 95 | 80 | 50
+Write allowed | [No]
 ```
-WAL: UPDATE txn 101 logged at LSN 95; page 42 pageLSN is now 95 ...
-```
 
-This simple act of stamping the page with the LSN of the change record is the foundation upon which the entire WAL protocol rests. It creates the necessary link between the data and its history, enabling the `BufferManager` to make safe decisions about when to write pages to disk.
+Writing page 42 now would permit the data file to contain a change absent from the surviving log.
 
-### Enforcing the WAL Rule with `pageLSN`
+### Checking the log before flushing a page
 
 We now have all the pieces in place: a log ordered by LSNs, and data pages stamped with the `pageLSN` of their last modification. The final step is to use this information to enforce the cardinal rule of write-ahead logging. The moment of enforcement occurs whenever the `BufferManager` needs to write a dirty page from memory back to the database file on disk.
 
 Before initiating the disk write, the `BufferManager` must pause and verify that the WAL protocol is not being violated. It does this in the `forceLogBeforePageFlush` method, which acts as a gatekeeper for all page flushes.
 
-Let's continue our previous example. The buffer pool is full, and the `BufferManager`'s eviction policy has selected Page 42 to be written to disk to free up a frame. Page 42 is dirty, and its `pageLSN` is 95. The `LogManager` reports that its `flushedLSN` is still 80.
+Continue our previous example. The buffer pool is full, and the `BufferManager`'s eviction policy has selected Page 42 to be written to disk to free up a frame. Page 42 is dirty, and its `pageLSN` is 95. The `LogManager` reports that its `flushedLSN` is still 80.
 
 Here is the logic inside [`forceLogBeforePageFlush` (lines 1061-1080)](#ch18-buffermanager-forcelogbeforepage-1061-1093) that handles this situation.
 
-Let's break down this critical check:
+Consider this check:
 
-1.  **Get `pageLSN`:** The function first retrieves the `pageLSN` from the header of the page it intends to flush. In our case, this is `95`.
+1. **Get `pageLSN`:** The function first retrieves the `pageLSN` from the header of the page it intends to flush. In our case, this is `95`.
 
-2.  **Get `flushedLSN`:** It then queries the `LogManager` for the highest LSN that is guaranteed to be on durable storage. This is `80`.
+2. **Get `flushedLSN`:** It then queries the `LogManager` for the highest LSN that is guaranteed to be on durable storage. This is `80`.
 
-3.  **The Comparison:** The core of the WAL protocol is an implicit comparison: is `page_lsn` (`95`) greater than `flushedLSN` (`80`)? Yes, it is. This inequality signifies danger. It means the page contains a change (described by LSN 95) whose corresponding log record is not yet on disk. Flushing the page now would violate the WAL rule.
+3. **The Comparison:** The core of the WAL protocol is an implicit comparison: is `page_lsn` (`95`) greater than `flushedLSN` (`80`)? Yes, it is. This inequality signifies danger. It means the page contains a change (described by LSN 95) whose corresponding log record is not yet on disk. Flushing the page now would violate the WAL rule.
 
-4.  **Force the Log:** Because the check failed, the `BufferManager` takes corrective action. It calls `log_manager.forceUpTo(page_lsn)`, instructing the `LogManager` to synchronously write its log buffer to disk until at least LSN 95 is durable. The `LogManager` will perform a file system write and `fsync`, blocking until the operating system confirms the data is safely on the physical storage medium.
+4. **Force the log.** In v057, `forceUpTo(95)` writes the pending prefix through record 95 and synchronizes the log file. The buffer manager checks the resulting `flushedLSN` before it writes the page.
 
-5.  **Re-check and Proceed:** After `forceUpTo` completes, the `LogManager`'s `flushedLSN` will be updated to at least 95. Now, the condition `page_lsn <= flushedLSN` is true. The log is officially "ahead" of the data. The `BufferManager` can now safely proceed with flushing Page 42 to disk.
-
-The diagnostic messages printed by BuzzDB make this process transparent:
-
-```
-WAL rule: page 42 has pageLSN 95; require flushedLSN >= pageLSN before page eviction.
-WAL rule: flushedLSN advanced from 80 to 95; page flush is safe.
+```lab wal 2
+Write order for page 42
+LSN | Page in memory | Forced log | Page on disk
+Through | 95 | 95 | 50
+Write allowed | +Yes
 ```
 
-This interaction is the WAL protocol in its purest form. It's a beautiful, simple dance between two components, coordinated by two numbers. The `BufferManager` doesn't need to know anything about the *content* of the log records. It only needs to compare the page's version stamp (`pageLSN`) with the log's durability stamp (`flushedLSN`). This elegant mechanism ensures that no matter how complex the transactions are, or in what order pages are evicted, the database can always be recovered to a consistent state after a crash.
+Equality suffices. At this step the disk page still has LSN 50. After a successful page write its LSN will be 95. Permission to write the page and completion of the write are different facts. Neither establishes that the transaction committed.
 
 What if the log was already ahead? Suppose `pageLSN` was 75 and `flushedLSN` was 80. In that case, the call to `forceUpTo(75)` would see that the required LSN is already durable and would return immediately without performing any I/O. The `BufferManager` would see that the flush is safe and proceed without delay. This ensures that log flushes are only performed when strictly necessary.
 
 #### Check Your Understanding
 
-1.  A transaction modifies a page, stamping it with a `pageLSN` of 550. Later, the `BufferManager` decides to evict this page. At that moment, the `LogManager` reports its `flushedLSN` is 510. What must happen before this page can be written to disk? Which BuzzDB function is responsible for initiating this action?
+1. A transaction modifies a page, stamping it with a `pageLSN` of 550. Later, the `BufferManager` decides to evict this page. At that moment, the `LogManager` reports its `flushedLSN` is 510. What must happen before this page can be written to disk? Which BuzzDB function is responsible for initiating this action?
 
-2.  Why is it essential that LSNs are monotonically increasing? Describe a specific failure scenario during crash recovery that could occur if LSN 100 was generated *after* LSN 101.
+2. Why is it essential that LSNs are monotonically increasing? Describe a specific failure scenario during crash recovery that could occur if LSN 100 was generated *after* LSN 101.
 
-3.  In `RecoveryManager::stageRecord`, the page's `pageLSN` is updated in memory immediately after the log record is appended to the log manager's buffer. Why not wait to update the `pageLSN` until the transaction commits and the log is forced to disk? What problem would that cause for the `BufferManager`?
+3. In `RecoveryManager::stageRecord`, the page's `pageLSN` is updated in memory immediately after the log record is appended to the log manager's buffer. Why not wait to update the `pageLSN` until the transaction commits and the log is forced to disk? What problem would that cause for the `BufferManager`?
 
-## WAL's Impact on Buffer Management
+## Buffer replacement and recovery
 
-In our previous work with shadow paging, the buffer manager lived under a strict set of rules. It could never overwrite a "live" data page on disk. This "never-modify-in-place" rule provided a simple and powerful guarantee of atomicity and durability, but it came at a cost. Every transaction that modified data forced the system to create new copies of pages, cascading all the way up to the database root. This could lead to significant write amplification and fragmented file layouts. The buffer manager's primary job was to manage these new page versions in memory, but its freedom to optimize disk I/O was severely limited.
+Let a transaction change two pages, P and Q. May we write P before commit? Must we write Q by commit? It is possible to answer yes to both questions, no to both, or yes to either alone.
 
-With the introduction of a write-ahead log, the buffer manager's world changes dramatically. The log acts as a safety net, meticulously recording every change before it happens. Because we can now rely on the log to reconstruct the correct state of the database after a crash, we no longer need to be so rigid about how and when we write data pages to disk. This newfound freedom allows the buffer manager to make decisions based on performance and efficiency rather than being constrained by the worst-case scenario of a system failure.
-
-This shift allows us to relax the two fundamental constraints that previously governed our disk writes. First, must a transaction's updates be written to disk at the exact moment it commits? Second, can the buffer manager write a transaction's uncommitted changes to disk if it needs to free up memory? The answers to these questions define the database's buffer management policy and have profound implications for both performance and the complexity of crash recovery. The log gives us the confidence to answer "no" to the first question and "yes" to the second, unlocking a new level of performance.
-
-Source excerpts:
+The first answer determines whether we may have to remove an uncommitted change from disk. The second determines whether we may have to supply a committed change missing from disk.
 
 #### `BufferRecoveryPolicy` in `57-buzzdb.cpp:678-714` <a id="ch18-bufferrecoverypolicy-678-714"></a>
 
@@ -628,19 +626,19 @@ The main driver function that orchestrates a series of transactions, including o
 3389	        checkBookingInvariant(db);
 ```
 
-### The Four Policies: STEAL/NO-STEAL and FORCE/NO-FORCE
+### Four combinations of buffer policies
 
 The decisions a buffer manager makes about writing dirty pages to disk can be categorized along two independent axes, giving us a 2x2 matrix of possible strategies. These strategies are universally known in database systems literature and are explicitly codified in BuzzDB.
 
 The first axis concerns the commit process:
 
-*   **`FORCE`**: When a transaction commits, the system is forced to write all of its modified (dirty) pages from the buffer pool to disk before the commit can be acknowledged. This policy ensures that the effects of a committed transaction are durable on the data pages themselves. It simplifies recovery, but it can make the commit operation very slow, as it may involve many synchronous, random disk writes.
-*   **`NO-FORCE`**: A transaction can be acknowledged as committed as soon as its `COMMIT` log record is safely written to durable storage. The dirty data pages themselves are not required to be written to disk at that moment. They can be written back later at the buffer manager's convenience. This makes commits extremely fast but means that after a crash, the data pages on disk might not reflect the changes of all committed transactions.
+* **`FORCE`**: When a transaction commits, the system is forced to write all of its modified (dirty) pages from the buffer pool to disk before the commit can be acknowledged. This policy ensures that the effects of a committed transaction are durable on the data pages themselves. It simplifies recovery, but it can make the commit operation slow, as it may involve many synchronous, random disk writes.
+* **`NO-FORCE`**: A transaction can be acknowledged as committed as soon as its `COMMIT` log record is safely written to durable storage. The dirty data pages themselves are not required to be written to disk at that moment. They can be written back later at the buffer manager's convenience. This makes commits fast but means that after a crash, the data pages on disk might not reflect the changes of all committed transactions.
 
 The second axis concerns the eviction of dirty pages from the buffer pool:
 
-*   **`NO-STEAL`**: The buffer manager is not allowed to write a dirty page to disk if the transaction that dirtied it is still running (i.e., has not yet committed or aborted). It cannot "steal" a buffer frame that belongs to an uncommitted transaction. This policy simplifies recovery by ensuring that no uncommitted data ever pollutes the database on disk. However, it can severely constrain the buffer manager. A long-running transaction that modifies many pages could hold a large portion of the buffer pool hostage, potentially forcing other transactions to wait for frames to become available.
-*   **`STEAL`**: The buffer manager is allowed to evict a dirty page and write its contents to disk at any time, even if the modifying transaction has not yet committed. This gives the buffer manager maximum flexibility to choose a victim frame for eviction based on algorithms like LRU or Clock, leading to better buffer pool utilization. The downside is that the database on disk may now contain uncommitted changes. If the system crashes or the transaction aborts, these changes must be undone.
+* **`NO-STEAL`**: The buffer manager is not allowed to write a dirty page to disk if the transaction that dirtied it is still running (i.e., has not yet committed or aborted). It cannot "steal" a buffer frame that belongs to an uncommitted transaction. This policy simplifies recovery by ensuring that no uncommitted data ever pollutes the database on disk. However, it can severely constrain the buffer manager. A long-running transaction that modifies many pages could hold a large portion of the buffer pool hostage, potentially forcing other transactions to wait for frames to become available.
+* **`STEAL`**: The buffer manager is allowed to evict a dirty page and write its contents to disk at any time, even if the modifying transaction has not yet committed. This gives the buffer manager maximum flexibility to choose a victim frame for eviction based on algorithms like LRU or Clock, leading to better buffer pool utilization. The downside is that the database on disk may now contain uncommitted changes. If the system crashes or the transaction aborts, these changes must be undone.
 
 Combining these two axes gives us four possible buffer management policies. BuzzDB defines these policies in an [`enum` (lines 678-682)](#ch18-bufferrecoverypolicy-678-714) and provides helper functions to describe their consequences for recovery.
 
@@ -653,15 +651,15 @@ The implications of each combination are summarized in the table below. The "Rec
 | **`STEAL` / `FORCE`** | Uncommitted changes can be written to disk. All dirty pages are written to disk at commit. | Slow commits. Good buffer utilization. | **Undo** only. Uncommitted changes may be on disk. |
 | **`STEAL` / `NO-FORCE`** | Uncommitted changes can be written to disk. Dirty pages are *not* required to be written at commit. | Fast commits. Good buffer utilization. | **Both Undo and Redo**. The most complex recovery. |
 
-As you can see, there is a direct trade-off between performance and the complexity of the recovery logic. The simplest policy, `NO-STEAL`/`FORCE`, requires no special logic for undo or redo, but it pays a heavy performance penalty. At the other extreme, `STEAL`/`NO-FORCE` offers the best performance and flexibility but demands a sophisticated recovery algorithm.
+The table assumes that the system can recognize a complete commit and recover whole pages. In particular, a policy requiring two page writes at commit does not make the two writes atomic. Chapter 17 dealt with precisely this difficulty.
 
-### The `NO-FORCE` Policy: Why Fast Commits are Safe
+### Deferred writes and redo
 
-Imagine a transaction that updates a customer's address. The change involves modifying a few bytes on a single 8 KB page. With a `FORCE` policy, committing this transaction would require the system to wait for the entire 8 KB page to be written from the buffer pool to the disk. This is a heavyweight operation, especially if the disk is a spinning hard drive where seek times dominate. If a transaction modifies dozens of pages, the commit latency would be the sum of many slow, random I/O operations.
+Consider a transaction that updates a customer's address. The change involves modifying a few bytes on a single 8 KB page. With a `FORCE` policy, committing this transaction would require the system to wait for the entire 8 KB page to be written from the buffer pool to the disk. This is a heavyweight operation, especially if the disk is a spinning hard drive where seek times dominate. If a transaction modifies dozens of pages, the commit latency would be the sum of many slow, random I/O operations.
 
 The `NO-FORCE` policy decouples the logical act of committing from the physical act of writing data pages. When a client issues a `COMMIT` statement, the database performs two key actions:
-1.  It generates a `COMMIT` log record for the transaction.
-2.  It ensures that all log records for that transaction, up to and including the `COMMIT` record, are flushed from the log buffer in memory to the log file on durable storage.
+1. It generates a `COMMIT` log record for the transaction.
+2. It ensures that all log records for that transaction, up to and including the `COMMIT` record, are flushed from the log buffer in memory to the log file on durable storage.
 
 Once the log is safely on disk, the database can immediately acknowledge the commit to the client. The transaction is now durable. Even if the system crashes one millisecond later, the log contains a permanent record that this transaction successfully completed, along with all the after-images of its changes.
 
@@ -671,7 +669,13 @@ Didn't we just use a `pageLSN`? Yes, to decide whether it was safe to *write* a 
 
 With `NO-FORCE`, the customer doesn't have to wait for all those scattered data pages at commit. What must be safe is the log through the commit record. Several transactions may even share the cost of forcing the same stretch of log.
 
-### The `STEAL` Policy: Why Writing Uncommitted Data is Safe
+> #### True or false?
+>
+> A transaction updates two pages at LSNs 64 and 83. Once its commit at 90 is durable, WAL permits either page to be written first, in the absence of further changes.
+>
+> **True.** The durable prefix covers both page LSNs. WAL orders the log before each page. It imposes no order between these two page writes.
+
+### Uncommitted writes and undo
 
 The `STEAL` policy addresses a different performance bottleneck: buffer pool contention. Consider a long-running analytics query that is updating millions of records as part of a single transaction. Under a `NO-STEAL` policy, every page this transaction dirties must remain pinned in the buffer pool until the transaction finally commits or aborts. If the transaction touches more pages than there are frames in the buffer pool, the system grinds to a halt. Even if it doesn't exhaust the buffer pool, it can occupy a large percentage of the frames, forcing smaller, concurrent transactions to wait and reducing overall system throughput.
 
@@ -685,9 +689,9 @@ If the transaction aborts during normal operation, the database engine can read 
 
 The same logic applies during crash recovery. When the recovery manager restarts, it will scan the log and identify any transactions that have a `BEGIN` record but no corresponding `COMMIT` or `ABORT` record. These are "loser" transactions that were in-flight when the crash occurred. The recovery manager must undo all of their changes to ensure atomicity. It uses the before-images in the log to find every page they modified and revert those changes, cleansing the database of any partial, uncommitted work.
 
-### BuzzDB's Choice: The Performance of `STEAL`/`NO-FORCE`
+### `STEAL` and `NO-FORCE` in BuzzDB
 
-Given the four options, modern high-performance database systems almost universally choose the `STEAL`/`NO-FORCE` policy. It provides the fast commits of `NO-FORCE` and the efficient buffer management of `STEAL`. This combination maximizes transaction throughput and allows the system to function well with a buffer pool that is much smaller than the total database size.
+BuzzDB permits early replacement of a dirty frame and does not require every modified page to be written at commit. This gives the buffer manager two freedoms. Neither is a prediction about throughput.
 
 BuzzDB v057 makes this choice explicit. A single constant sets the policy for the entire system (see [`BufferRecoveryPolicy`, lines 685-686](#ch18-bufferrecoverypolicy-678-714)).
 
@@ -699,12 +703,10 @@ The accompanying helper function, `bufferRecoveryPolicyDetails`, clearly states 
 updates on disk, so recovery may redo winners and undo losers."
 ```
 
-This is the crux of the matter. By choosing the highest-performing policy, we accept the responsibility of building a recovery manager that can handle the most complex post-crash state. The database on disk after a failure might be missing updates from committed "winner" transactions while simultaneously containing updates from uncommitted "loser" transactions.
-
-The `main` function in BuzzDB v057 orchestrates a scenario that demonstrates this exact situation.
-1.  **Txn 2 commits.** It holds a seat for 'zhang'. Because of `NO-FORCE`, the commit is fast, but the page containing this update might still be sitting dirty in the buffer pool.
-2.  **Txn 3 begins.** It starts to hold a seat for 'patel', modifying another page.
-3.  **A crash is simulated.** The code includes a specific comment: `"Crash point: txn 2 committed with NO-FORCE; txn 3's uncommitted page is flushed by STEAL before COMMIT."` This line tells us everything. The buffer manager needed a frame, so it used its `STEAL` authority to write Txn 3's dirty page to disk. Immediately after, the system crashes.
+Both recovery problems can occur at one crash. The test in `main` in v057 arranges the following case:
+1. **Transaction 2 commits.** Zhang's hold is logged, but the altered page need not yet be on disk.
+2. **Txn 3 begins.** It starts to hold a seat for 'patel', modifying another page.
+3. **The system stops.** The test flushes the page changed by transaction 3 before that transaction commits. The policy permits the flush; it does not require it.
 
 A look at the seat pages alone could persuade us that Patel has a hold and Zhang doesn't. The log says otherwise. Zhang's transaction committed; Patel's was still in progress. That's enough to say how the seats should look when the database reopens.
 
@@ -759,20 +761,27 @@ A developer proposes forcing every updated data page at commit and dropping [the
 1. Give the shortest sequence of update, eviction, and crash events that shows what can go wrong before commit.
 2. If uncommitted pages instead can never leave the pool, which failure does that prevent? Explain why it still doesn't, by itself, make a commit durable.
 
+### Cumulative Problem: Two bookings, one buffer
+
+T1 changes a seat on page S at LSN 10 and a hold on H at 20. T2 changes a different seat on S at 30. T1 commits at 40. Initially none of these records is durable. Use STEAL and NO-FORCE.
+
+1. Just before the commit, the buffer manager needs one frame. Compare evicting S with evicting H. How far must it force the log in each case?
+2. Suppose it writes S only, acknowledges T1 and crashes before T2 finishes. State which effects belong in the recovered tables. Distinguish changes that may need repeating from those that must be removed.
+
 ## Recommended Papers
 
-### Two axes of a recovery policy
+### Classification of recovery methods
 
 [Principles of Transaction-Oriented Database Recovery](https://doi.org/10.1145/289.291)
 
 Theo Haerder and Andreas Reuter. *ACM Computing Surveys*, 1983.
 
-Place steal and no-force on the paper's classification of recovery methods. Which choice creates each of the two jobs after a crash?
+A policy permitting an uncommitted update to reach disk creates a possible need for undo. A policy permitting commit before the data pages are written creates a possible need for redo.
 
-### Writing the record for a reversal
+### Logging the effects of undo
 
 [ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging](https://doi.org/10.1145/128765.128770)
 
 C. Mohan, Don Haderle, Bruce Lindsay, Hamid Pirahesh, and Peter Schwarz. *ACM Transactions on Database Systems*, 1992.
 
-When recovery changes a page to undo a transaction, what log information must survive before that page can be flushed?
+An undo can itself be interrupted. A record describing the compensation lets a subsequent restart repeat its effect without treating the compensation as a new update to undo.

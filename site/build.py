@@ -251,7 +251,20 @@ def render_unordered_list(items: list[str], commit: str = DEFAULT_BUZZDB_COMMIT)
 
 
 def render_blockquote(lines: list[str], commit: str = DEFAULT_BUZZDB_COMMIT) -> str:
-    cleaned = "\n".join(lines).strip().splitlines()
+    text = "\n".join(lines).strip()
+    if check := export_book.parse_quick_check(text):
+        statement, verdict, explanation = check
+        return (
+            f'<aside class="quick-check" data-answer="{verdict.lower()}">'
+            '<h4>True or false?</h4>'
+            f'<p>{inline_md(statement, commit)}</p>'
+            '<div class="check-choices" hidden>'
+            '<button type="button" data-choice="true" aria-pressed="false">True</button>'
+            '<button type="button" data-choice="false" aria-pressed="false">False</button>'
+            '</div><details><summary>Answer</summary>'
+            f'<p><strong>{verdict}.</strong> {inline_md(explanation, commit)}</p></details></aside>'
+        )
+    cleaned = text.splitlines()
     title = ""
     if cleaned:
         heading = re.fullmatch(r"#{1,6}\s+(.+)|\*\*(Check Your Understanding)\*\*", cleaned[0])
@@ -308,10 +321,23 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
     code_lines: list[str] = []
     listing_caption = None
     listing_note = ""
+    tool_id = None
+    in_problem = False
     section_open = False
+    in_terms = False
     section_number = 0
     subsection_number = 0
     subsubsection_number = 0
+
+    def finish_problem() -> None:
+        nonlocal in_problem
+        if in_problem:
+            html_parts.append(
+                '<details class="visual-problem" id="visual-problem" hidden>'
+                '<summary>Work through a visual example</summary>'
+                '<div class="pr-panel"></div></details>'
+            )
+            in_problem = False
 
     def flush_paragraph() -> None:
         nonlocal paragraph, listing_note
@@ -319,6 +345,10 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
             text = " ".join(part.strip() for part in paragraph).strip()
             if listing_caption:
                 listing_note += f"<p>{inline_md(text, commit)}</p>"
+            elif in_terms and text:
+                name, _ = export_book.glossary_term(text)
+                anchor = "term-" + export_book.slugify(name)
+                html_parts.append(f'<p id="{anchor}">{inline_md(text, commit)}</p>')
             elif text:
                 html_parts.append(f"<p>{inline_md(text, commit)}</p>")
             paragraph = []
@@ -423,6 +453,10 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
             flush_ordered_list()
             caption = stripped[5:].strip()
             if reader and (match := chapter_reader.CAPTION.fullmatch(caption)):
+                if match[5] in chapter_reader.SIMULATORS:
+                    tool_id, title, *options = chapter_reader.SIMULATORS[match[5]]
+                    html_parts.append(chapter_reader.simulator(tool_id, title, *options, number=chapter_number))
+                    toc.append(TocItem(sid=tool_id, title=title, level=3, number=""))
                 listing_caption = match
                 continue
             if looks_like_source_caption(caption):
@@ -458,6 +492,7 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
             flush_paragraph()
             flush_list()
             flush_ordered_list()
+            finish_problem()
             title = stripped[4:].strip()
             sid = unique_id(title, used_ids)
             subsection_number += 1
@@ -471,15 +506,18 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
                 f'<h3 id="{sid}"><span class="heading-number">{html.escape(number)}</span>'
                 f'<span class="heading-text">{inline_md(title, commit)}</span></h3>'
             )
+            in_problem = bool(tool_id and title.startswith("Cumulative Problem:"))
             continue
 
         if stripped.startswith("## "):
             flush_paragraph()
             flush_list()
             flush_ordered_list()
+            finish_problem()
             if section_open:
                 html_parts.append("</section>")
             title = stripped[3:].strip()
+            in_terms = title == "Key Terms"
             sid = unique_id(title, used_ids)
             if reader:
                 title = title.removeprefix("Introduction: ")
@@ -565,6 +603,7 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
         flush_code()
     flush_table()
     flush_text_runs()
+    finish_problem()
     if section_open:
         html_parts.append("</section>")
     return "\n".join(html_parts), toc
@@ -649,8 +688,6 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
             by_part[ch.get("part", "Book")].append(ch)
         parts = [{"title": part, "chapters": items} for part, items in by_part.items()]
 
-    entries = [entry for entry in book_entries(parts) if entry["chapter_id"] in generated]
-    first = entries[0] if entries else None
     body = []
     for part in parts:
         anchor = slugify(part["title"])
@@ -666,23 +703,76 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
             f'<ol class="book-chapters">{"".join(rows)}</ol></section>'
         )
 
+    body.append(
+        '<section class="book-part" id="appendix-entry"><div class="part-row">'
+        '<h2><a href="appendix.html">Appendix: Glossary and Index</a></h2></div></section>'
+    )
     info = (
         f'<div class="book-info"><strong>{html.escape(toc_data["subtitle"])}</strong>'
         f'{html.escape(toc_data["author"])} &middot; {html.escape(toc_data["affiliation"])}'
         '<nav aria-label="Downloads">'
+        '<a href="appendix.html">Glossary and Index</a>'
         f'<a href="downloads/{export_book.PDF_OUT.name}">Read PDF</a>'
         f'<a href="downloads/{export_book.TOKENSMITH_OUT.name}" download>TokenSmith Markdown</a>'
         f'<a href="downloads/{export_book.MANIFEST_OUT.name}" download>Manifest</a>'
         '</nav></div>'
     )
+    prologue = (
+        '<section class="book-part" id="prologue-entry"><div class="part-row">'
+        '<h2><a href="prologue.html">Prologue</a></h2></div></section>'
+    )
+    entries = [entry for entry in book_entries(parts) if entry["chapter_id"] in generated]
     return chapter_reader.reader_page(
-        page="contents", root="", kicker=html.escape(toc_data["edition"]), title=html.escape(toc_data["title"]),
+        page="contents", root="", kicker=html.escape(export_book.BOOK_VERSION), title=html.escape(toc_data["title"]),
         breadcrumbs='<a href="#top" aria-current="page">Contents</a>',
-        actions=chapter_reader.chapter_link(first, "next", base="chapters/"),
-        search="Search contents", sections=chapter_reader.book_outline(entries), body=info + "".join(body),
+        actions='<a class="next" href="prologue.html" title="Prologue" aria-label="Prologue">@icon(ArrowRight)</a>',
+        search="Search contents", sections=chapter_reader.book_outline(entries), body=info + prologue + "".join(body),
         art_key="contents", art_alt="An open book showing a database.",
         contribution=chapter_reader.contribution_footer(GLOBAL_TOC, "Table of Contents", "index.html"),
-        footer=chapter_reader.chapter_link(first, "next", footer=True, base="chapters/"),
+        footer='<a class="next" href="prologue.html">Prologue @icon(ArrowRight)</a>',
+    )
+
+
+def render_prologue(entries: list[dict]) -> str:
+    prose, _ = markdown_blocks_to_html(export_book.prologue_text().splitlines())
+    return chapter_reader.reader_page(
+        page="prologue", root="", kicker=html.escape(export_book.BOOK_TITLE), title="Prologue",
+        breadcrumbs=('<a href="index.html">Contents</a>@icon(ChevronRight)'
+                     '<a href="#top" aria-current="page">Prologue</a>'),
+        actions=('<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'
+                 + chapter_reader.chapter_link(entries[0], "next", base="chapters/")),
+        search="Search prologue", sections=chapter_reader.book_outline(entries, page="prologue"),
+        body=f'<div class="chapter-intro" id="overview">{prose}</div>',
+        art_key="contents", art_alt="An open book showing a database.",
+        contribution=chapter_reader.contribution_footer(export_book.PROLOGUE, "Prologue", "prologue.html"),
+        footer=chapter_reader.chapter_link(entries[0], "next", footer=True, base="chapters/"),
+    )
+
+
+def render_appendix(entries: list[dict]) -> str:
+    chapters = export_book.load_chapters([entry["chapter_number"] for entry in entries],
+                                         export_book.load_toc(GLOBAL_TOC))
+    groups = export_book.glossary(chapters, web=True)
+    letters = "".join(f'<a href="#letter-{letter}">{letter}</a>' for letter in groups)
+    body = [f'<nav class="alphabet" aria-label="Glossary letters">{letters}</nav>']
+    for letter, terms in groups.items():
+        body.append(f'<section class="letter" id="letter-{letter}"><h2>{letter}</h2>')
+        for name, definitions in terms.items():
+            anchor = "term-" + export_book.slugify(name)
+            paragraphs = "".join(f"<p>{inline_md(text)}</p>" for text in definitions)
+            body.append(f'<div class="term" id="{anchor}">'
+                        f'<h3><a href="#{anchor}">{html.escape(name)}</a></h3><div>{paragraphs}</div></div>')
+        body.append("</section>")
+    return chapter_reader.reader_page(
+        page="appendix", root="", kicker="Appendix", title="Glossary and Index",
+        breadcrumbs=('<a href="index.html">Contents</a>@icon(ChevronRight)'
+                     '<a href="#top" aria-current="page">Appendix</a>'),
+        actions=(chapter_reader.chapter_link(entries[-1], "previous", base="chapters/")
+                 + '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'),
+        search="Search glossary", sections=chapter_reader.book_outline(entries, page="appendix"),
+        body="".join(body), art_key="contents", art_alt="An open book showing a database.",
+        contribution=chapter_reader.contribution_footer(export_book.APPENDIX, "Glossary and Index", "appendix.html"),
+        footer='<a href="index.html">Contents</a>',
     )
 
 
@@ -692,10 +782,7 @@ def render_chapter(chapter: RenderedChapter, toc_data: dict | None = None) -> st
     return chapter_reader.page(chapter, book_entries(toc_data["parts"]), inline_md)
 
 
-def main() -> None:
-    toc_data = json.loads(GLOBAL_TOC.read_text(encoding="utf-8"))
-    generated = load_chapters(toc_data)
-    export_book.main([])
+def write_site(toc_data: dict, generated: dict[str, RenderedChapter]) -> None:
     downloads = PUBLIC / "downloads"
     downloads.mkdir(parents=True, exist_ok=True)
     for artifact in (export_book.PDF_OUT, export_book.TOKENSMITH_OUT, export_book.MANIFEST_OUT):
@@ -703,18 +790,34 @@ def main() -> None:
     (PUBLIC / "static").mkdir(parents=True, exist_ok=True)
     for name in ("LICENSE", "LICENSE-CODE", "NOTICE"):
         shutil.copyfile(ROOT / name, PUBLIC / "static" / f"{name}.txt")
-    for name in ("reader.css", "reader.js", "buzzdb.png", "LUCIDE-LICENSE.txt"):
+    for name in ("reader.css", "reader.js", "replacement.css", "replacement.js",
+                 "practice.js", "practice-reader.js", "practice.css", "decisions.js", "activities.js",
+                 "replay.css", "replay.js", "replay-storage.js", "replay-execution.js",
+                 "replay-transactions.js", "replay-plans.js",
+                 "structures.css", "structures.js", "structure-reader.js", "traces.js", "trace-reader.js",
+                 "trace.css", "experiments.js", "rtree.js", "rtree-reader.js", *(f"{k}.js" for k in chapter_reader.LABS),
+                 "buzzdb.png", "LUCIDE-LICENSE.txt"):
         shutil.copyfile(chapter_reader.ASSETS / name, PUBLIC / "static" / name)
     art = PUBLIC / "static" / "illustrations"
     art.mkdir(exist_ok=True)
     for key in ("contents", *chapter_reader.ILLUSTRATIONS):
         shutil.copyfile(chapter_reader.ASSETS / "illustrations" / f"{key}.webp", art / f"{key}.webp")
     (PUBLIC / "index.html").write_text(render_index(toc_data, generated), encoding="utf-8")
+    entries = book_entries(toc_data["parts"])
+    (PUBLIC / "prologue.html").write_text(render_prologue(entries), encoding="utf-8")
+    (PUBLIC / "appendix.html").write_text(render_appendix(entries), encoding="utf-8")
     for chapter in generated.values():
         out = PUBLIC / "chapters" / chapter.slug
         out.mkdir(parents=True, exist_ok=True)
         (out / "index.html").write_text(render_chapter(chapter, toc_data), encoding="utf-8")
     print(f"Built {len(generated)} chapter page(s) in {PUBLIC}")
+
+
+def main() -> None:
+    toc_data = json.loads(GLOBAL_TOC.read_text(encoding="utf-8"))
+    generated = load_chapters(toc_data)
+    export_book.main([])
+    write_site(toc_data, generated)
 
 
 if __name__ == "__main__":

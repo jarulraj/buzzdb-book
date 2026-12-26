@@ -1,5 +1,7 @@
 # Maintaining an edition
 
+Set `version` and `version_date` (YYYY-MM-DD) in [global_toc.json](configs/global_toc.json) for each new book version. Keep the README, suggested credit in LICENSE and CITATION.cff in agreement. Rebuilding the same version does not change its date.
+
 Run the [local checks](README.md#build-the-book) in a fresh, full clone. For a release, also run [the listing comparison](CONTRIBUTING.md#verifying-listings). Confirm the author and affiliation, permissions for the text, examples, exercises and artwork (including the BuzzDB logo), citation, license notices and external reading links. Check both reader widths, a chapter's history and the PDF contents links.
 
 The [Book workflow](.github/workflows/book.yml) checks pull requests, pushes to main and version tags without publishing. There is no deployment on push. A manual run defaults to **check**.

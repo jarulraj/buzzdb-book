@@ -1,0 +1,64 @@
+<link rel="stylesheet" href="../../static/replacement.css">
+<aside id="replacement-simulator" aria-labelledby="sim-title" hidden>
+  <div class="sim-header">
+    <strong id="sim-title">@icon(Layers) Replacement simulator</strong>
+    <div class="sim-config">
+      <select id="sim-preset" aria-label="Reference sequence">
+        <option value="scan">Working set &amp; scan</option>
+        <option value="sequential">Sequential scan</option>
+        <option value="arrivals">LRU vs. FIFO</option>
+        <option value="clock">Clock hand</option>
+        <option value="promotion">2Q promotion</option>
+        <option value="reuse">Reusing a page</option>
+        <option value="anomaly">FIFO anomaly</option>
+        <option value="custom">Custom sequence</option>
+      </select>
+      <button id="sim-edit" aria-controls="sim-editor" aria-expanded="false" aria-label="Edit page sequence" title="Edit page sequence">@icon(Pencil)</button>
+      <div class="sim-capacity">
+        Frames
+        <button id="sim-less" aria-label="Remove a frame" title="Remove a frame">@icon(Minus)</button>
+        <output id="sim-count" aria-label="Frame count"></output>
+        <button id="sim-more" aria-label="Add a frame" title="Add a frame">@icon(Plus)</button>
+      </div>
+    </div>
+  </div>
+  <form id="sim-editor" hidden>
+    <label for="sim-sequence">Page sequence</label>
+    <input id="sim-sequence" type="text" maxlength="480" autocomplete="off" spellcheck="false" aria-describedby="sim-error" placeholder="A B A C D E A">
+    <button type="submit" class="sim-apply">Apply</button>
+    <button type="button" id="sim-cancel" aria-label="Cancel edit" title="Cancel edit">@icon(X)</button>
+    <small id="sim-error" role="alert"></small>
+  </form>
+  <div class="sim-suggestions">
+    Try
+    <button type="button" data-preset="promotion" data-at="4">First 2Q promotion</button>
+    <button type="button" data-preset="arrivals" data-at="7">LRU vs. FIFO</button>
+    <button type="button" data-preset="anomaly" data-frames="3" data-at="12">FIFO with 3 frames</button>
+    <button type="button" data-preset="anomaly" data-frames="4" data-at="12">FIFO with 4 frames</button>
+  </div>
+  <div class="sim-track" aria-label="Page requests" role="group"></div>
+  <div class="sim-transport">
+    <div class="sim-buttons">
+      <button id="sim-start" title="Reset to empty" aria-label="Reset to empty">@icon(SkipBack)</button>
+      <button id="sim-back" title="Previous request" aria-label="Previous request">@icon(StepBack)</button>
+      <button id="sim-play" title="Play" aria-label="Play">@icon(Play)@icon(Pause)</button>
+      <button id="sim-next" title="Next request" aria-label="Next request">@icon(StepForward)</button>
+      <button id="sim-end" title="Jump to end" aria-label="Jump to end">@icon(SkipForward)</button>
+    </div>
+    <select id="sim-speed" aria-label="Playback speed" title="Playback speed">
+      <option value="2000">0.5&times;</option><option value="1000" selected>1&times;</option><option value="500">2&times;</option>
+    </select>
+    <span id="sim-position"></span>
+  </div>
+  <div class="sim-grid sim-head" aria-hidden="true">
+    <span>Policy</span><span>Resident pages</span><span>Result</span><span>Hits</span><span>Misses</span><span>Hit rate</span>
+  </div>
+  <div id="sim-policies"></div>
+  <div class="sim-note">
+    <span id="sim-explanation" role="status"></span>
+    <a href="#ch6-main-671-701">@icon(CodeXml) v018: LRU and 2Q</a>
+  </div>
+  <small>FIFO records arrivals only. The v016 policy queues a page again on a hit. Clock is a separate comparison.</small>
+  <script type="application/json" id="sim-oracle">ORACLE_DATA</script>
+</aside>
+<script defer src="../../static/replacement.js"></script>

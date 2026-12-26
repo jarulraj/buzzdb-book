@@ -1,8 +1,14 @@
 # Chapter 7: Indexing Basics and Access Paths
 
-An access path is a way to get to the rows a query needs. The simplest one visits every row. An index lets us spend some time and space in advance to avoid doing that on every query.
+The buffer manager will get us page 42. It is of no particular help in telling us which pages contain sales of product 42.
 
-## Why We Need Indexes: The Cost of Finding Data
+An index does part of the work of a search before the question is asked. To decide whether this is worth doing we must find out what questions the index alone can answer, how many pages we must fetch to answer the others, and what it costs to keep the index up to date.
+
+> #### What changed in BuzzDB?
+>
+> The [index in v023](#ch7-buzzdb-index-491-491) keeps every amount for a key. The [index in v024](#ch7-hashindex-488-515) adds the amount to a running total. The second program can produce the same sums. It cannot, from the index alone, say how many sales it added.
+
+## The Cost of Finding a Record
 
 `SELECT * FROM sales WHERE product_id = 42;` doesn't mention a single page number. Neither does the person waiting for the report.
 
@@ -72,58 +78,51 @@ This method implements a full table scan. It iterates through every page and eve
 614	    }
 ```
 
-### The Baseline Access Path: Full Table Scans
+### A Full Table Scan
 
-The brute-force strategy of reading an entire table to find matching records is formally known as a **full table scan** or **file scan**. It is the default access path the database uses when no better method is available. To analyze its performance, we must consider the primary bottleneck in most database operations: disk input/output (I/O). Reading data from a spinning hard drive or even a solid-state drive is many orders of magnitude slower than processing data already in main memory (RAM). Consequently, the cost of a database operation is typically measured by the number of disk pages it must read.
+Suppose the only information available about a file is that it contains `B` pages. If we omit page 6, we cannot distinguish a file containing a match on page 6 from one otherwise identical but lacking that match. A **full table scan** examines every page. With an empty buffer and one read per page, it costs `B` reads.
 
-A database table is stored on disk as a collection of fixed-size blocks called **pages**. To process any record, its corresponding page must first be read from disk into the database's in-memory buffer pool. A full table scan, by definition, must inspect every record, which means it must read every single page that contains data for that table.
+Here are twelve employee records in a heap. Only the employee numbers are shown. We want all records with numbers between 101 and 103 inclusive. Slots are numbered from zero.
 
-This gives us a simple but powerful formula for the I/O cost of a full table scan:
-
-**Cost of a Full Table Scan (in I/Os) = B**
-
-Where `B` is the total number of pages in the file.
-
-This cost is fixed. It doesn't matter if you are looking for one record or one million records. It doesn't matter if the records you want are all on the first page or scattered throughout the file. To guarantee that it has found all possible matches, the system must read all `B` pages.
-
-We can visualize a heap file and a full scan like this:
-
-```
-  Heap File (unordered records stored across B pages)
-  +----------+----------+----------+-----+----------+----------+
-  |  Page 1  |  Page 2  |  Page 3  | ... | Page B-1 |  Page B  |
-  +----------+----------+----------+-----+----------+----------+
-    <---------------------------------------------------------->
-             Full Table Scan (reads every page from 1 to B)
+```access heap 2
+Heap scan for keys 101 through 103
+Page | P1 | P2 | P3 | P4
+Slot 0 | [101] | [102] | ? | ?
+Slot 1 | [103] | +106 | ? | ?
+Slot 2 | +109 | +110 | ? | ?
 ```
 
-This linear process is exactly what BuzzDB implements when it needs to process every tuple in a table. While the main goal of this chapter is to build faster access paths called indexes, the very first step in creating an index is often to perform a full table scan to read the data that will be indexed.
+The first two pages supply three answers. Without a uniqueness constraint, another occurrence of 102 is still possible. The absence of further answers costs two more reads to establish.
 
-The [`main` (lines 637-641)](#ch7-main-623-644) function of BuzzDB demonstrates this workflow. After opening a data file and inserting its contents into the database, it makes a crucial call.
+```access heap 4
+Heap scan for keys 101 through 103
+Page | P1 | P2 | P3 | P4
+Slot 0 | [101] | [102] | +104 | +105
+Slot 1 | [103] | +106 | +108 | +107
+Slot 2 | +109 | +110 | +111 | +112
+```
 
-The `scanTableToBuildIndex` method is our concrete example of a full table scan. Its job is to read every tuple in the table and use its values to populate an index structure in memory. Let's examine its implementation to see the mechanics of a scan ([lines 589-614](#ch7-buzzdb-scantabletobuildindex-589-614)).
+An index can save work on subsequent requests. Constructing it may require precisely the scan we were trying to avoid. In v024, [`main`](#ch7-main-623-644) calls [`scanTableToBuildIndex`](#ch7-buzzdb-scantabletobuildindex-589-614) after loading the records. The procedure operates as follows:
 
-This code perfectly embodies the full scan algorithm. Let's trace its execution:
+1. **Determine the Scope (Line 593):** The scan begins by asking the buffer manager for the total number of pages in the database file: `auto num_pages = buffer_manager.getNumPages();`. This value is `B` in our cost formula. The scan now knows it must process this many pages.
 
-1.  **Determine the Scope (Line 593):** The scan begins by asking the buffer manager for the total number of pages in the database file: `auto num_pages = buffer_manager.getNumPages();`. This value is `B` in our cost formula. The scan now knows it must process this many pages.
+2. **Outer Loop: Iterate Through Pages (Line 595):** The code enters a `for` loop that runs from `page_itr = 0` to `num_pages - 1`. This is the heart of the scan, ensuring that every single page in the file is visited sequentially.
 
-2.  **Outer Loop: Iterate Through Pages (Line 595):** The code enters a `for` loop that runs from `page_itr = 0` to `num_pages - 1`. This is the heart of the scan, ensuring that every single page in the file is visited sequentially.
+3. **Fetch a Page (Line 596):** Inside the loop, `buffer_manager.getPage(page_itr)` requests the current page. If this page is not already in the buffer pool, the buffer manager will issue a disk I/O request to read it from the file into a memory frame. This is where the I/O cost is incurred.
 
-3.  **Fetch a Page (Line 596):** Inside the loop, `buffer_manager.getPage(page_itr)` requests the current page. If this page is not already in the buffer pool, the buffer manager will issue a disk I/O request to read it from the file into a memory frame. This is where the I/O cost is incurred.
+4. **Inner Loop: Iterate Through Slots (Line 599):** Once a page is in memory, the scan isn't done. A page contains many records, organized into "slots." This inner `for` loop iterates through every possible slot on the page to find the records it holds.
 
-4.  **Inner Loop: Iterate Through Slots (Line 599):** Once a page is in memory, the scan isn't done. A page contains many records, organized into "slots." This inner `for` loop iterates through every possible slot on the page to find the records it holds.
-
-5.  **Process Each Record (Lines 600-609):** For each valid, non-empty slot, the code performs several steps:
-    *   It calculates the memory address of the tuple's data using a stored offset.
-    *   It deserializes the raw bytes back into a `Tuple` object, reconstructing the original fields.
-    *   It extracts the key and value from the tuple.
-    *   Finally, it uses this information to build the index (`index.insertOrUpdate(key, value)`).
+5. **Process Each Record (Lines 600-609):** For each valid, non-empty slot, the code performs several steps:
+    * It calculates the memory address of the tuple's data using a stored offset.
+    * It deserializes the raw bytes back into a `Tuple` object, reconstructing the original fields.
+    * It extracts the key and value from the tuple.
+    * Finally, it uses this information to build the index (`index.insertOrUpdate(key, value)`).
 
 The purpose of this particular scan is to build an index, but the mechanism is universal. If the goal were instead to find all sales records for `product_id = 42`, the code inside the `if` block would change to check `if (key == 42)`, but the two nested loops—the fundamental structure of the scan—would remain identical. The system would still have to read all `B` pages and check every single record.
 
 The performance implications are stark. If our table has 10 million records and each page can hold 100 records, the total number of pages `B` is 10,000,000 / 100 = 100,000. A full table scan will always cost 100,000 page I/Os, whether the query returns one record or half the table. If each disk read takes 10 milliseconds, the scan would take 100,000 * 10 ms = 1,000 seconds, or nearly 17 minutes! This is far too long for any interactive application.
 
-This is the problem that indexing solves. An index is a separate data structure that acts like a card catalog for your data. Instead of scanning the entire table, the database can use the index to quickly find the exact page or pages where the desired records reside, drastically reducing the number of I/Os required. But before we can appreciate the elegance and efficiency of an index, we must internalize the high cost of the alternative. The full table scan is our baseline—the performance benchmark that every other access path must beat.
+This is the problem that indexing solves. An index is a separate data structure that acts like a card catalog for your data. Instead of scanning the entire table, the database can use the index to quickly find the exact page or pages where the desired records reside, reducing the number of I/Os required. But before we can appreciate the elegance and efficiency of an index, we must internalize the high cost of the alternative. The full table scan is our baseline—the performance benchmark that every other access path must beat.
 
 > #### Check Your Understanding
 >
@@ -139,15 +138,11 @@ This is the problem that indexing solves. An index is a separate data structure 
 > 2.  The cost is still **40,000 I/Os**. The number of matching records does not change the cost of a full table scan.
 > 3.  The time is the total I/Os divided by the IOPS rate: `Time = 40,000 I/Os / 200 IOPS = 200 seconds`.
 
-## The Index Abstraction: Search Keys and Data Entries
+## Search Keys and Data Entries
 
-In the last section, we saw the punishing cost of a full table scan—the database equivalent of searching for a single sentence by reading every book in a library from cover to cover. The obvious solution, in a library and in a database, is to build a catalog or an index. An index is a separate, auxiliary data structure designed to speed up the retrieval of records from a table. Just as a book's index lets you jump directly to the page discussing "B+ Trees" without reading the entire book, a database index lets you find records with a specific value without scanning the entire table.
+Consider three requests about product 42: Does it occur? What is the sum of its sales? Which receipts mention it? A list of product numbers suffices for the first request. A running total for each product will answer the second. Neither will produce a receipt.
 
-This simple analogy, however, hides a wealth of important design decisions. What exactly do we put in this "catalog"? If we're indexing a table of university students by their major, what information should the index entry for "Computer Science" contain? Should it contain the full records for every CS student? Or should it just contain pointers to where those records are stored in the main table file? And what if the query we want to speed up is not "find all CS students" but "find the *count* of CS students"? Perhaps the index could store the count directly.
-
-These questions bring us to the core abstraction of any index. At its heart, an index is simply a collection of **data entries**. Each data entry is a pair of `(search key, information)`. The **search key** is a value corresponding to one or more columns of the table being indexed. It's the "term" we're looking up, like "Computer Science". The "information" part is what the index provides once it finds a matching key. As we'll see, the design of this second component is a critical choice that determines the index's size, speed, and flexibility.
-
-Source excerpts:
+The value on which we search is the **search key**. The information retained for that key is the **data entry**. It pays to settle the second matter before arguing about trees and hash tables.
 
 #### `BuzzDB::index` in `23-buzzdb.cpp:491-491` <a id="ch7-buzzdb-index-491-491"></a>
 
@@ -192,9 +187,9 @@ The new `HashIndex` class introduced in v024. It uses `std::unordered_map` and e
 515	};
 ```
 
-### What Does an Index Store? Data Entries
+### Alternatives for the Data Entry
 
-Let's formalize the structure of the information stored alongside a search key. In a database system, every tuple in a table is stored at a specific physical location on disk. This location can be identified by a **Record ID**, or **RID**. An RID is a stable pointer to a record; it doesn't change even if the contents of the record are updated (as long as the record doesn't outgrow its space). A common way to implement an RID is as a pair: `(page_id, slot_id)`. The `page_id` identifies the disk page where the record resides, and the `slot_id` identifies the specific slot within that page's directory that points to the record's starting byte.
+Formalize the structure of the information stored alongside a search key. In a database system, every tuple in a table is stored at a specific physical location on disk. This location can be identified by a **Record ID**, or **RID**. An RID is a stable pointer to a record; it doesn't change even if the contents of the record are updated (as long as the record doesn't outgrow its space). A common way to implement an RID is as a pair: `(page_id, slot_id)`. The `page_id` identifies the disk page where the record resides, and the `slot_id` identifies the specific slot within that page's directory that points to the record's starting byte.
 
 With the concept of an RID in hand, we can now define the three primary strategies for what an index's data entries can contain.
 
@@ -225,28 +220,28 @@ The following table summarizes these three fundamental design alternatives.
 
 The choice between these alternatives is a classic database design trade-off. It balances the speed of data retrieval against the costs of storage and maintenance (updates, inserts, and deletes).
 
-### Data Entries in BuzzDB: A Simplification
+### Running Totals in BuzzDB
 
 Now that we have a formal framework for understanding data entries, let's follow a tuple into one of BuzzDB's indexes. In v023 and v024, the table lives on slotted pages. The buffer manager fetches those pages, and the scan visits the occupied slots. At that point we could save the address of each record. What does BuzzDB save instead?
 
-Let's first look at the index from an earlier version of BuzzDB ([line 491](#ch7-buzzdb-index-491-491)).
+First look at the index from an earlier version of BuzzDB ([line 491](#ch7-buzzdb-index-491-491)).
 
 This line declares an index as a `std::map`. In C++, `std::map` is implemented as a balanced binary search tree (typically a red-black tree), which provides an ordered mapping from keys to values. This structure serves the same role as a B+ Tree index in a commercial database.
 
-Let's break down the data entry structure.
+Consider the data entry structure.
 - The **search key** is the first `int` type. This is the key we are looking up.
 - The **data entry** is the `std::vector<int>`. This is the information associated with the key.
 
 This looks remarkably like **Alternative 3: `<key, list of ...>`**. The search key appears once, and it maps to a list of associated items. Look at the `int` inside `std::vector<int>`, though. It isn't a record ID. It's the *value* of another column. For a query that just wants to add up those values, why make a second trip to the page?
 
-Imagine we are indexing a stream of `(group_id, value)` pairs and we want to index on `group_id`.
-1.  Process `(10, 500)`. The index becomes: `{ 10: [500] }`
-2.  Process `(20, 800)`. The index becomes: `{ 10: [500], 20: [800] }`
-3.  Process `(10, 300)`. The index becomes: `{ 10: [500, 300], 20: [800] }`
+Suppose we are indexing a stream of `(group_id, value)` pairs and we want to index on `group_id`.
+1. Process `(10, 500)`. The index becomes: `{ 10: [500] }`
+2. Process `(20, 800)`. The index becomes: `{ 10: [500], 20: [800] }`
+3. Process `(10, 300)`. The index becomes: `{ 10: [500, 300], 20: [800] }`
 
-The data entry for key `10` is the list `[500, 300]`. This design is a clever simplification. It captures the "one-to-many" nature of a non-unique index without requiring the complexity of a tuple storage layer and record identifiers. It effectively materializes the values from the second column inside the index. This makes certain queries very fast. For example, to find all values associated with `group_id=10`, the system can just retrieve the vector from the map—no secondary lookups are needed.
+The entry for 10 contains `[500, 300]`. It can supply the amounts and their number. It cannot tell us where to find either sale.
 
-In a later version, BuzzDB introduces a new [`HashIndex` (lines 488-500)](#ch7-hashindex-488-515) class to support a specific kind of aggregation query. Its internal storage looks quite different.
+In a later version, BuzzDB introduces a new [`HashIndex` (lines 488-500)](#ch7-hashindex-488-515) class to support a specific kind of aggregation query. Its internal storage looks different.
 
 Here, the underlying structure is an `std::unordered_map`, which is a hash table.
 - The **search key** is the first `int`.
@@ -254,32 +249,30 @@ Here, the underlying structure is an `std::unordered_map`, which is a hash table
 
 This data entry does not fit neatly into any of our three standard alternatives. It's not a full record, it's not an RID, and it's not a list of RIDs or values. So what is it? The logic in `insertOrUpdate` gives us the answer. When a new `(key, value)` pair arrives, the code checks if the key already exists. If it does, it doesn't append to a list; instead, it executes `it->second += value`. It adds the new value to the existing value.
 
-This index is not storing pointers or raw data; it is storing a **pre-computed aggregate**. Specifically, it is maintaining a running sum for each key. Let's trace the same sequence of pairs with this new index:
-1.  Process `(10, 500)`. The index becomes: `{ 10: 500 }`
-2.  Process `(20, 800)`. The index becomes: `{ 10: 500, 20: 800 }`
-3.  Process `(10, 300)`. The key `10` is found, so its value is updated: `500 + 300 = 800`. The index is now: `{ 10: 800, 20: 800 }`
+This index is not storing pointers or raw data; it is storing a **pre-computed aggregate**. Specifically, it is maintaining a running sum for each key. Trace the same sequence of pairs with this new index:
+1. Process `(10, 500)`. The index becomes: `{ 10: 500 }`
+2. Process `(20, 800)`. The index becomes: `{ 10: 500, 20: 800 }`
+3. Process `(10, 300)`. The key `10` is found, so its value is updated: `500 + 300 = 800`. The index is now: `{ 10: 800, 20: 800 }`
 
-The data entry for key `10` is simply the integer `800`. This is a powerful optimization for a very specific workload. If the most common query is "What is the sum of values for group X?", this index can answer it instantly by looking up the key. The v023 index could also answer this query, but it would have to retrieve the list `[500, 300]` and then iterate through it to compute the sum at query time. The v024 `HashIndex` shifts this work to insertion time.
+The entry for 10 is now `800`. The two additions needed by a report starting with a zero accumulator have already been made.
 
-This comparison highlights the profound impact of the data entry's design.
+The two designs discard different information.
 - The v023 `std::map` index is more general. It stores the raw values, so at query time you could compute the `SUM`, `COUNT`, `AVG`, `MIN`, or `MAX`. It preserves the original information.
-- The v024 `HashIndex` is highly specialized. It is incredibly fast for `SUM` queries but has lost information. Using this index, you can no longer determine how many values were associated with key `10`, nor can you find their average.
+- The v024 `HashIndex` records the sum. A sale of 800 and two sales of 500 and 300 give the same entry. No procedure operating on that entry alone can tell us the count or the mean.
 
-The choice of what an index stores is not merely an implementation detail; it is a fundamental decision that defines the capabilities and performance characteristics of the index. By simplifying the storage layer, BuzzDB allows us to see these trade-offs with exceptional clarity, contrasting a general-purpose, list-based data entry with a specialized, pre-aggregated one.
+The choice of what an index stores is not merely an implementation detail; it is a decision that defines the capabilities and performance characteristics of the index. By simplifying the storage layer, BuzzDB allows us to see these trade-offs with exceptional clarity, contrasting a general-purpose, list-based data entry with a specialized, pre-aggregated one.
 
 #### Check Your Understanding
 
-1.  A music streaming service wants to build an index to quickly find all songs by a given `artist_id`. The main table is `Songs(song_id, title, artist_id, album_id)`. Which of the three standard data entry alternatives would be most appropriate for this index? Explain your reasoning.
-2.  Suppose you needed to compute the `AVERAGE` of the values for each key. Which BuzzDB index (the v023 `std::map` or the v024 `HashIndex`) could support this query? Why is the other one unable to?
-3.  Consider the v024 `HashIndex`. If you wanted to modify it to support `COUNT` queries instead of `SUM` queries, what single line in the `insertOrUpdate` method would you change, and what would you change it to?
+1. A music streaming service wants to build an index to quickly find all songs by a given `artist_id`. The main table is `Songs(song_id, title, artist_id, album_id)`. Which of the three standard data entry alternatives would be most appropriate for this index? Explain your reasoning.
+2. Suppose you needed to compute the `AVERAGE` of the values for each key. Which BuzzDB index (the v023 `std::map` or the v024 `HashIndex`) could support this query? Why is the other one unable to?
+3. Consider the v024 `HashIndex`. If you wanted to modify it to support `COUNT` queries instead of `SUM` queries, what single line in the `insertOrUpdate` method would you change, and what would you change it to?
 
-## A Tale of Two Indexes: Tree vs. Hash
+## Ordered and Hashed Access
 
-Imagine you're building a simple analytics engine for an e-commerce site. The most frequent and critical question the business asks is, "What is the total sales revenue for each product category?" To answer this, you need to process a stream of sales data, where each record might look like `(category_id, sale_amount)`. As we saw in the last section, scanning the entire sales table every time this question is asked is prohibitively slow. An index is the clear solution.
+Suppose the only question asked at the end of each day concerns the total for each product. Chapter 1 gave a procedure requiring just one accumulator per product. We can keep the accumulators between requests.
 
-A first, intuitive approach is to build a general-purpose index. For each category ID, we could maintain a list of every single sale amount. When the business asks for the total revenue, our system would look up the category, retrieve the long list of sales, and sum them up on the spot. This is flexible. If they change their minds and ask for the *average* sale amount, or the *number* of sales, our index can handle it. It retains all the original information.
-
-But what if they *never* change their minds? What if the `SUM` query is run a thousand times a day, and no other query on this data is ever needed? The process of repeatedly fetching long lists and summing them starts to feel wasteful. Could we design a data structure that is purpose-built for this one question? Instead of keeping a list of all sales for each category, we could just maintain a single, running total. When a new sale comes in, we don't add it to a list; we simply add its amount to the running total for its category. When the query comes, the answer is already there, pre-calculated.
+BuzzDB also changes an ordered map to a hash table. It is important to separate these decisions. We could keep sums in an ordered map, or lists of amounts in a hash table. Timing the two versions as they stand would not tell us how much of a difference to attribute to hashing.
 
 See [`index` (line 491)](#ch7-buzzdb-index-491-491).
 
@@ -319,80 +312,80 @@ The simplified 'after' query implementation from v024. It just calls `index.prin
 619	    }
 ```
 
-This scenario captures one of the most fundamental trade-offs in database system design: the tension between generality and specialization. A general-purpose tool can solve many problems adequately, while a specialized tool can solve one problem exceptionally well. In BuzzDB, a shift between two versions reveals a deliberate move along this spectrum, trading the flexibility of a tree-based index for the raw speed of a specialized hash index.
+Versions 23 and 24 differ in two respects. They use different methods of finding a key, and they retain different information about the amounts associated with it. Either choice could have been made independently of the other.
 
-### Before: A General-Purpose Tree Index
+> #### True or false?
+>
+> For a key with amounts 9, 4 and 9, the v024 index stores 22, not a list of three amounts.
+>
+> **True.** Each occurrence contributes to the same accumulator. Equality of the first and last amounts has no special significance.
 
-In version 23, BuzzDB's index is a straightforward, general-purpose structure. It is declared as a C++ [`std::map` (line 491)](#ch7-buzzdb-index-491-491) that associates an integer key with a vector of integer values.
+### An Ordered Map of Amounts
 
-This declaration tells a detailed story. The choice of `std::map` is significant. In the C++ standard library, `std::map` is implemented as a balanced binary search tree (typically a Red-Black Tree). This is a close cousin to the B+ Tree, the data structure that powers the majority of indexes in relational databases. The most crucial property of a tree-based map is that it maintains its keys in sorted order. If you insert keys 50, 20, and 80, the map will internally arrange them so it can iterate over them in the sequence 20, 50, 80. This property is essential for *range queries*—for example, finding all records where the key is between 100 and 200.
+In v023 the [`std::map`](#ch7-buzzdb-index-491-491) associates each key with a vector of amounts. Iteration visits the keys in order. Within one vector the amounts occur in insertion order. Two sales for the same amount give two entries.
 
-The value type, `std::vector<int>`, is equally important. It means that for any given key, the index stores a complete list of all associated values. It doesn't summarize, aggregate, or alter them. If we insert three records with the same key, the vector for that key will contain three distinct entries.
+Consider three sales, with the category as key:
 
-Let's trace how this index is built. Suppose we are indexing sales data where the key is `category_id` and the value is `sale_amount`. We process the following three sales:
+1. `insert(10, 150)`: A sale of $150 in category 10.
+2. `insert(20, 200)`: A sale of $200 in category 20.
+3. `insert(10, 50)`: Another sale of $50 in category 10.
 
-1.  `insert(10, 150)`: A sale of $150 in category 10.
-2.  `insert(20, 200)`: A sale of $200 in category 20.
-3.  `insert(10, 50)`: Another sale of $50 in category 10.
+The two representations after these insertions are as follows.
 
-After these insertions, the internal state of the `index` would look like this:
-
+```access totals 3
+Sales by category
+Category | 10 | 20
+v023 amounts | 150, 50 | 200
+v024 total | [200] | 200
 ```
-{
-  10: [150, 50],
-  20: [200]
-}
-```
 
-The index faithfully stores all the raw data, grouped by key. Now, consider how BuzzDB v023 uses this index to answer the `GROUP BY SUM` query (see [`selectGroupBySum`, lines 589-595](#ch7-buzzdb-selectgroupbysum-589-597)).
+The totals are equal. Only the first representation tells us that one category had twice as many sales as the other. In v023 [`selectGroupBySum`](#ch7-buzzdb-selectgroupbysum-589-597) computes the totals when the report is requested:
 
-The logic performs the aggregation at query time. It walks through the data structure and does the math when the user asks for the result. Let's trace its execution with our example data:
+1. The outer loop begins. Because `std::map` is sorted, it first yields the pair for key `10`.
+2. Inside the loop, `sum` is initialized to `0`.
+3. The inner loop iterates over the vector `[150, 50]`.
+    - `sum` becomes `0 + 150 = 150`.
+    - `sum` becomes `150 + 50 = 200`.
+4. The inner loop finishes. The system prints `key: 10, sum: 200`.
+5. The outer loop continues to the next key, `20`.
+6. `sum` is re-initialized to `0`.
+7. The inner loop iterates over the vector `[200]`.
+    - `sum` becomes `0 + 200 = 200`.
+8. The system prints `key: 20, sum: 200`.
 
-1.  The outer loop begins. Because `std::map` is sorted, it first yields the pair for key `10`.
-2.  Inside the loop, `sum` is initialized to `0`.
-3.  The inner loop iterates over the vector `[150, 50]`.
-    -   `sum` becomes `0 + 150 = 150`.
-    -   `sum` becomes `150 + 50 = 200`.
-4.  The inner loop finishes. The system prints `key: 10, sum: 200`.
-5.  The outer loop continues to the next key, `20`.
-6.  `sum` is re-initialized to `0`.
-7.  The inner loop iterates over the vector `[200]`.
-    -   `sum` becomes `0 + 200 = 200`.
-8.  The system prints `key: 20, sum: 200`.
-
-This approach works perfectly. It's robust and flexible. If we needed to calculate the average, we could easily modify the query to track both the sum and the count of elements in the vector. If we needed to find the maximum sale in each category, we could do that too. The index doesn't restrict the kinds of questions we can ask; it simply organizes the data to make finding the relevant records faster than a full table scan.
+This approach works perfectly. It's robust and flexible. If we needed to calculate the average, we could easily modify the query to track both the sum and the count of elements in the vector. If we needed to find the maximum sale in each category, we could do that too. The index doesn't restrict the kinds of questions we can ask; it organizes the data to make finding the relevant records faster than a full table scan.
 
 However, this flexibility comes at a performance cost. The work done by the `selectGroupBySum` function is proportional to the total number of records indexed, not just the number of unique keys. If category 10 had a million sales, the inner loop would have to perform a million additions every single time the query is run. For a frequently executed query, this query-time aggregation can become a significant bottleneck.
 
-### After: A Specialized Hash Index
+### A Hash Table of Sums
 
 Observing this potential bottleneck, the developers of BuzzDB took a different approach in version 24. They recognized that the `selectGroupBySum` query was the primary workload and decided to create an index specifically for it. This led to the creation of a new [`HashIndex` (lines 488-500)](#ch7-hashindex-488-515) class.
 
-The changes here are profound. First, the underlying data structure is now `std::unordered_map`. As its name implies, this is a hash table. Unlike a tree, a hash table makes no guarantees about the order of its keys. Its single-minded purpose is to provide extremely fast (average-case constant time, or O(1)) access to values based on their key. This is ideal for equality lookups, but it immediately sacrifices the ability to perform efficient range scans.
+`std::unordered_map` provides equality lookup in expected constant time under suitable assumptions about hashing and load. Iterating over it no longer supplies the products in increasing order.
 
 The second, and more critical, change is in the value type. The index no longer stores a `std::vector<int>` for each key. It stores a single `int`. This is a structural guarantee that the index is not storing raw data; it is storing a pre-computed aggregate.
 
 The core logic has moved from the query function into the insertion method, `insertOrUpdate`. This method implements insert-time aggregation. When a new `(key, value)` pair arrives, it doesn't just add the value to a list. Instead, it checks if the key already exists. If it does, it adds the new value directly to the stored aggregate (`it->second += value`). If the key is new, it initializes the aggregate with the incoming value.
 
-Let's re-run our previous example with the new `HashIndex`:
+Re-run our previous example with the new `HashIndex`:
 
-1.  `insertOrUpdate(10, 150)`: The `hash_index` is empty. The key `10` is not found. A new entry is created. The state is now `{10: 150}`.
-2.  `insertOrUpdate(20, 200)`: The key `20` is not found. A new entry is created. The state is now `{10: 150, 20: 200}` (the order is not guaranteed).
-3.  `insertOrUpdate(10, 50)`: The key `10` is found. The existing value (`150`) is updated by adding the new value (`50`). The state becomes `{10: 200, 20: 200}`.
+1. `insertOrUpdate(10, 150)`: The `hash_index` is empty. The key `10` is not found. A new entry is created. The state is now `{10: 150}`.
+2. `insertOrUpdate(20, 200)`: The key `20` is not found. A new entry is created. The state is now `{10: 150, 20: 200}` (the order is not guaranteed).
+3. `insertOrUpdate(10, 50)`: The key `10` is found. The existing value (`150`) is updated by adding the new value (`50`). The state becomes `{10: 200, 20: 200}`.
 
 Notice the final state of the index. It no longer contains the individual sale amounts `150` and `50`. It only stores the final sum, `200`. The raw information has been intentionally discarded in favor of the pre-computed result.
 
-This design dramatically simplifies the query logic. The [`selectGroupBySum` (lines 617-618)](#ch7-buzzdb-selectgroupbysum-617-619) function in v024 becomes almost trivial.
+The consequence for [`selectGroupBySum`](#ch7-buzzdb-selectgroupbysum-617-619) is that it can report the totals without adding any amounts.
 
 All it does is delegate to the index's `print` method, which simply iterates through the `hash_index` and prints the key and its pre-calculated sum. The expensive nested loop is gone. The work of aggregation, which was previously done every time the query ran, is now done incrementally, once per inserted record. For a workload with many insertions but even more queries, this is a massive performance win. The query cost is now proportional only to the number of unique keys, regardless of how many underlying records contributed to their sums.
 
-### The Trade-off: Generality vs. Specialization
+### Order and Information Content
 
 The evolution from the v023 `std::map` index to the v024 `HashIndex` is a perfect case study in engineering trade-offs. By moving from a general-purpose data structure to one that was purpose-built for a single query, the system gained significant performance for its target workload. But this gain was not free; it came at the cost of flexibility and information.
 
 The v023 index was a classic secondary index. It organized data to speed up access but preserved the original values. It could have supported a wide variety of queries beyond just `SUM`: `COUNT`, `AVG`, `MAX`, `MIN`, or even just retrieving the full list of values for a given key. It used a tree structure that kept keys sorted, making it suitable for range queries, a common requirement in many database applications.
 
-The v024 index is something different. It's closer to a *materialized view* or an *aggregate index*. It doesn't just organize data; it transforms it. It pre-computes the result of a specific aggregation (`SUM`) and stores that result instead of the original data. This makes it incredibly fast for that one query but useless for any other. If a user of BuzzDB v024 were to ask, "How many sales were there for category 10?", the `HashIndex` would have no answer. That information was lost at insertion time.
+The v024 index is a **materialized aggregate**. It can answer other questions about the totals, including which exceed 1,000. It cannot in general tell us how many purchases produced any one total. The original sales may still be obtained from the table.
 
 The following table summarizes the key differences between the two approaches.
 
@@ -420,134 +413,96 @@ The choice is not about which index is "better" in an absolute sense, but which 
 >
 > 3.  **Design Problem:** You are designing an index for a music streaming service to answer the query: "Find all songs by a given artist, sorted by album release year." The data you receive is `(artist_id, release_year, song_title)`. Would a tree-based or hash-based index be a better fit? What would you use as the index's search key?
 
-## A Taxonomy of Indexes: Clustered vs. Unclustered
+## Clustering
 
-In the previous section, we explored the difference between hash and tree-based indexes, a distinction rooted in their logical data structure and the kinds of comparisons they support. A hash index excels at equality lookups, while a B+ Tree index can efficiently handle both equality and range queries. This is a crucial part of the story, but it leaves out an equally important dimension: the index's physical relationship to the data it describes.
+An index supplies the addresses of a hundred qualifying rows. They might all lie on one page. They might occupy a hundred pages. Even the complete list of search keys in order need not distinguish the two cases.
 
-Think of a printed book. The main text is organized sequentially by chapter and page number. If you want to read from page 100 to page 110, you simply find page 100 and turn the pages. The logical order (page number) and the physical order (the sequence of paper sheets) are one and the same. This is the book's primary, or "clustered," organization. Now, consider the index at the back of the book. It's a separate section, alphabetized by topic. Each entry points you to one or more page numbers. To find all mentions of "database transactions," you look up that term in the index and then jump to pages 42, 157, and 311. The index has its own logical order (alphabetical) that is completely independent of the book's physical page order.
-
-This analogy maps directly to the world of database indexes. The most fundamental physical classification of an index is whether it dictates the data's storage order or merely points to it. This choice between a "clustered" and an "unclustered" index has profound consequences for query performance, data modification costs, and overall system design.
+The extent to which adjacent keys refer to nearby records is called **clustering**.
 
 See [`scanTableToBuildIndex` (lines 595-612)](#ch7-buzzdb-scantabletobuildindex-589-614) and [`HashIndex` (lines 488-507)](#ch7-hashindex-488-515).
 
-### Clustered Indexes: Ordering the Data File
+### Rows in Search Key Order
 
-A **clustered index** determines the physical order of data records in a table. When a table has a clustered index, the database system attempts to keep the data rows on disk sorted according to the index key. The data file itself *is* the index, or more precisely, the leaf level of the index structure contains the actual data rows, not pointers to them.
+A file is **clustered** on a key if its records are grouped according to that key. A file sorted by employee number is an example. With three records per page, the first page might contain 101, 102 and 103, and the second 104, 105 and 106.
 
-Because data can only be physically sorted in one way at a time, a table can have **at most one** clustered index. If you sort your music library by artist, you can't simultaneously sort it by album title in the same physical file. You have to pick one primary organization. In many database systems, the primary key of a table is, by default, the key for the clustered index.
+A file has only one physical order. That order may serve more than one purpose if the keys are correlated. Employee numbers assigned in order of appointment may also put employees hired in a given month on a few pages.
 
-Let's consider a table of `Employees` with columns `EmployeeID`, `LastName`, `Department`, and `StartDate`. If we create a clustered index on `EmployeeID`, the rows on disk will be stored in ascending order of their ID. The row for employee 101 will be physically located just before the row for employee 102, which will be just before 103, and so on.
+An insertion can require moving records to maintain this order. In a tree whose leaves contain the records, insertion in a full leaf may split the leaf. The two leaves are then consecutive in key order, whether or not the new page is adjacent to the old one on the device.
 
-The primary advantage of this organization is its extraordinary efficiency for range queries on the clustered key. Suppose you need to retrieve all employees hired in the first quarter of 2023. If you have a clustered index on `StartDate`, the query `WHERE StartDate BETWEEN '2023-01-01' AND '2023-03-31'` becomes trivial for the storage engine. It performs a single seek to find the first employee record from January 1st and then reads sequentially through the data pages until it passes the last record from March 31st. This access pattern is ideal for spinning disks and still highly efficient for solid-state drives, as it maximizes the amount of useful data read for each I/O operation.
+### A Separate Ordering of Record Addresses
 
-However, this physical coupling comes with a cost. Inserting a new record can be more expensive. If we hire a new employee whose record needs to be stored between two existing records on a data page that is already full, the database must make space. This often involves a "page split," where half the records on the full page are moved to a new page. This operation can cascade, creating additional I/O and overhead. Similarly, updating a record's clustered index key might require the entire row to physically move to a new location to maintain the sorted order.
+An **unclustered index** permits the entries to be ordered independently of the records. For example, its leaf entry for employee 103 might give the record identifier `P1:S1`, meaning slot 1 on page 1 of the heap. An index on appointment date can refer to the same slot.
 
-### Unclustered Indexes: A Separate Logical Order
+[`scanTableToBuildIndex`](#ch7-buzzdb-scantabletobuildindex-589-614) also leaves the records in place. There is a difference. The [`HashIndex`](#ch7-hashindex-488-515) of v024 stores a sum, not an address. A report of sums makes no visits to the heap after the index has been built. Timing this report would tell us little about fetching records through an unclustered index.
 
-In contrast, an **unclustered index** (often called a secondary index) is a data structure that is separate from the data file. Its logical order is independent of the physical order of the data rows. The data itself is typically stored in a structure called a **heap**, which is an unordered collection of records. New rows are simply added wherever there is available space.
+> #### True or false?
+>
+> If the keys in an index are in order, reading the records in that order reads the data pages in order.
+>
+> **False.** Entries for three successive keys might point to pages 8, 2 and 8. Ordering the entries did nothing to the file.
 
-The unclustered index contains the index key values, and for each key, a "pointer" to the corresponding data record. This pointer, often called a Record ID (RID), uniquely identifies the location of the row, typically by encoding its page number and the slot number within that page. Because unclustered indexes are separate structures, a single table can have **many** of them. You could have one unclustered index on `LastName`, another on `Department`, and a third on `StartDate`, all pointing to the same underlying data heap.
+### Data Page Reads
 
-This is precisely the model that BuzzDB employs. The `HashIndex` is a structure held in memory, completely separate from the on-disk data file managed by the `StorageManager`. The process of building this index, shown in the [`scanTableToBuildIndex` (lines 589-609)](#ch7-buzzdb-scantabletobuildindex-589-614) method, makes this separation clear.
+Consider again employees 101 through 103. In one file the records are in employee number order. In the other they occupy the slots shown in the [heap scan](#a-full-table-scan). In both cases an ordered index delivers the keys in the same order.
 
-This code reveals the classic access pattern for a heap file. The nested loops iterate through every page (`page_itr`) and every slot (`slot_itr`) in the data file, reading tuples one by one. There is no assumption of order; it is a full table scan. As each tuple is read, its key and value are extracted and used to populate the index via `index.insertOrUpdate(key, value)`. The data file remains untouched and unordered, while the `HashIndex` creates a new, logically organized map that provides a fast access path to information *derived from* that data.
-
-The `HashIndex` itself is a [`std::unordered_map` (lines 488-490)](#ch7-hashindex-488-515), an in-memory hash table.
-
-This confirms its status as an unclustered index. It is a separate data structure that provides a logical mapping from a key to a value. In the general case, an unclustered index maps a key to an RID. BuzzDB's `HashIndex` is a specialized variant tailored for a specific aggregation query. Instead of storing a pointer back to the original tuple, it stores a running sum (`it->second += value`). This is still fundamentally an unclustered index because its organization is separate from the physical data layout. This design is a clever optimization: for its target query, it can provide the final answer without ever having to go back to the data file, a concept we will later explore as a "covering index."
-
-### Performance Implications
-
-The choice between a clustered and unclustered index strategy is one of the most critical physical design decisions in a database, as it creates a sharp trade-off between different query types.
-
-A clustered index provides a massive performance boost for range scans on its key. An unclustered index also supports range scans (if it's a B-Tree), but the process is very different and potentially much slower. To satisfy a range query using an unclustered index, the database first scans the leaf nodes of the index to find all the RIDs of rows that match the range. Then, for each of those RIDs, it must perform a separate lookup into the heap file to fetch the actual data row. If the matching rows are scattered randomly across the data file, this can result in one random disk I/O per row. This "pointer chasing" can be orders of magnitude slower than the sequential scan enabled by a clustered index.
-
-The following diagram illustrates the structural difference.
-
-```text
-Clustered Index (e.g., B+ Tree on EmployeeID)
----------------------------------------------
-
-                 [ Internal Node ]
-                /                 \
- [ Leaf Page 1 ]---------------------[ Leaf Page 2 ]
- |                                   |
- | [101, 'Alice', 'Sales', ...]      | [104, 'David', 'Eng', ...]
- | [102, 'Bob',   'Sales', ...]      | [105, 'Eve',   'Mktg', ...]
- | [103, 'Carol', 'Eng', ...]        | ...
- |                                   |
- +-----------------------------------+
- (Data records are stored IN the leaf nodes, sorted by key)
-
-Unclustered Index (e.g., B+ Tree on LastName)
------------------------------------------------
-
-                 [ Internal Node ]
-                /                 \
- [ Leaf Page A ]---------------------[ Leaf Page B ]
- |                                   |
- | ['Alice', RID(P5,S2)]             | ['David', RID(P8,S1)]
- | ['Bob',   RID(P1,S4)]             | ['Eve',   RID(P2,S9)]
- | ['Carol', RID(P5,S1)]             | ...
- |                                   |
- +-----------------------------------+
- (Leaf nodes contain <key, RID> pairs, pointing to the heap)
-
-                               |
-                               V
-
-Heap File (Unordered Data Pages)
---------------------------------
-Page 1: [..., [102, 'Bob', ...], ...]
-Page 2: [..., [105, 'Eve', ...], ...]
-...
-Page 5: [[103, 'Carol', ...], [101, 'Alice', ...], ...]
-...
-Page 8: [[104, 'David', ...], ...]
+```access leaves 3
+Index entries for keys 101 through 103
+Key | 101 | 102 | [103]
+Ordered page | P1 | P1 | P1
+Heap RID | P1:S0 | P2:S0 | P1:S1
+Ordered reads | [P1] | P2 | P3 | P4
+Heap reads | [P1] | +P2 | P3 | P4
 ```
 
-As the figure shows, with the clustered index, the records for employees 101, 102, and 103 are physically adjacent. With the unclustered index on `LastName`, the records for Alice, Bob, and Carol are scattered across pages 5 and 1. Fetching them requires jumping around the heap file.
+The ordered file requires one data page. The sequence of heap pages is 1, 2, 1. If we retain page 1, the three references require two reads. With room for only one data page they require three. Alternatively, if the order of the answer is immaterial, we can collect the record identifiers and visit the slots in page order.
 
-This trade-off is summarized in the table below.
+For an estimate made before seeing the addresses, suppose that the index costs two page reads in addition to the data pages. We charge for two index pages once per range, not once per record. Suppose also that the clustered range starts at the beginning of a full page, and that the unclustered matches occupy as many distinct pages as possible. Each required page is read once.
 
-| Feature                 | Clustered Index                                 | Unclustered Index                               |
-| ----------------------- | ----------------------------------------------- | ----------------------------------------------- |
-| **Number per table**    | At most one                                     | Many                                            |
-| **Data ordering**       | Dictates physical data order                    | Independent of physical data order              |
-| **Data storage**        | Data is stored in the leaf nodes of the index   | Data is in a separate heap file                 |
-| **Leaf node content**   | Full data records                               | Index key + pointer (RID) to data record        |
-| **Range query speed**   | Excellent (sequential I/O)                      | Can be slow (potential for random I/O per row)  |
-| **Point query speed**   | Excellent                                       | Excellent                                       |
-| **Insertion cost**      | Can be high (page splits, data movement)        | Lower (update heap + update N indexes)          |
-| **Storage overhead**    | Minimal (part of the table itself)              | Requires extra space for each index structure   |
+```access cost 3
+Estimated reads for 3 of 12 records
+Path | Scan | Clustered | Unclustered
+Index pages | 0 | 2 | 2
+Data pages | 4 | 1 | 3
+Scan: 4 pages
+Clustered: 3 pages
+Unclustered: 5 pages
+```
 
-BuzzDB, with its heap-based storage and separate in-memory `HashIndex`, follows the unclustered model. This is a common and flexible approach, especially for analytical systems where data might be loaded in bulk and indexes are built afterward to support specific, fast lookups. The cost of the initial table scan in `scanTableToBuildIndex` is paid once to build an index that can then accelerate many subsequent queries.
+The unclustered estimate gives five reads. For the actual heap above the cost is four, the same as a scan. The difference is just the second reference to page 1. The estimate for the clustered file can also be wrong. Keys 102 through 104 occupy two pages although three records fit on one.
+
+More generally, let `r` be the number of matches, `b` the records per full page, `B` the file size in pages, and `h` the assumed index cost. Under the stated assumptions the costs are as follows.
+
+| Access path | Index reads | Data reads |
+| :--- | ---: | ---: |
+| Scan | 0 | `B` |
+| Clustered, page-aligned | `h` | `ceil(r / b)` |
+| Unclustered, maximally dispersed | `h` | `min(r, B)` |
+
+If the leaves contain the records, the leaf reads belong in the data column and must not be charged a second time. If the query can be answered from the index alone, there is no separate heap charge.
 
 ---
 
 #### Check Your Understanding
 
-1.  **Scenario:** You are designing the database for an e-commerce platform. Your `Orders` table contains `order_id` (a unique integer), `customer_id`, `order_date`, and `total_amount`. The two most critical query patterns are:
-    *   Looking up a single order by its `order_id` to show a customer its status. (A point query)
-    *   A nightly dashboard that calculates total sales for the past week, which requires scanning all orders where `order_date` is within the last 7 days. (A range query)
+1. **Scenario:** You are designing the database for an e-commerce platform. Your `Orders` table contains `order_id` (a unique integer), `customer_id`, `order_date`, and `total_amount`. The two most critical query patterns are:
+    * Looking up a single order by its `order_id` to show a customer its status. (A point query)
+    * A nightly dashboard that calculates total sales for the past week, which requires scanning all orders where `order_date` is within the last 7 days. (A range query)
 
-2.  **Question:** Your database system allows you to define one clustered index and multiple unclustered indexes per table. How would you assign indexes to the `order_id` and `order_date` columns? Justify your choice by explaining the performance implications for both query patterns. Is there a viable alternative strategy?
+2. **Question:** Your database system allows you to define one clustered index and multiple unclustered indexes per table. How would you assign indexes to the `order_id` and `order_date` columns? Justify your choice by explaining the performance implications for both query patterns. Is there a viable alternative strategy?
 
-## The Hidden Costs of Indexing
+## Index Construction and Maintenance
 
-Imagine you are the sole librarian for a new, rapidly growing library. To help visitors find books, you create a card catalog—a meticulously organized set of index cards, one for each book, sorted by title. When the library first opens, this system is a marvel of efficiency. A visitor can find any book in moments just by consulting the catalog.
+An index that saves a scan may have required a scan to construct it. If we use it once and throw it away, we should charge that scan to the query. If we keep the index, we have to specify what happens on the next insertion, correction or deletion.
 
-Then, a new shipment of 1,000 books arrives. Your job just got more complicated. For each new book you place on a shelf, you must also type up a new index card and file it in the correct alphabetical position in the catalog. This is tedious but necessary work. A few weeks later, the library decides to discard 500 old books. Now you must not only remove the books from the shelves but also hunt down and remove each of their corresponding cards from the catalog. If you don't, the catalog will become misleading, pointing to books that no longer exist.
-
-This "librarian's work" is the hidden cost of maintaining a pristine, useful catalog. The catalog itself doesn't store the books, but it requires constant effort to keep it synchronized with the actual collection. In a database, an index is exactly like this card catalog. It is a separate data structure that makes finding data incredibly fast, but it is not free. Every change to the underlying data—every `INSERT`, `UPDATE`, or `DELETE`—imposes a maintenance cost to keep the indexes synchronized. This overhead is the primary trade-off of indexing: you accelerate reads at the expense of slowing down writes.
+For example, a correction from 80 to 18 requires subtracting 62 from the total. A procedure to which we supply only the new amount cannot make this adjustment unless it can also find the old one.
 
 See [`main` (lines 636-643)](#ch7-main-623-644) and [`scanTableToBuildIndex` (lines 599-612)](#ch7-buzzdb-scantabletobuildindex-589-614).
 
-### The Write Penalty
+### The Cost of an Update
 
 In a database system, every `INSERT`, `DELETE`, or `UPDATE` on a table may require a corresponding modification to every index on that table. This additional work is often called the **write penalty** or **index maintenance cost**. The more indexes a table has, the higher the penalty for each data modification.
 
-Let's consider a simple `Products` table with an index on the `sku` (Stock Keeping Unit) column to support fast product lookups.
+Consider a simple `Products` table with an index on the `sku` (Stock Keeping Unit) column to support fast product lookups.
 
 | ProductID | Sku         | Name            | Price |
 |-----------|-------------|-----------------|-------|
@@ -557,49 +512,49 @@ Let's consider a simple `Products` table with an index on the `sku` (Stock Keepi
 
 The index on `sku` would contain entries that map each SKU value to the location of its corresponding row.
 
--   `ABC-123-XYZ` → pointer to row 501
--   `DEF-456-UVW` → pointer to row 502
--   `GHI-789-RST` → pointer to row 503
+- `ABC-123-XYZ` → pointer to row 501
+- `DEF-456-UVW` → pointer to row 502
+- `GHI-789-RST` → pointer to row 503
 
-Now, let's see how the three basic data modification operations affect both the table and its index.
+Consider how the three basic data modification operations affect both the table and its index.
 
-1.  **`INSERT`**: A new product is added to the inventory.
+1. **`INSERT`**: A new product is added to the inventory.
     ```sql
     INSERT INTO Products (ProductID, Sku, Name, Price)
     VALUES (504, 'JKL-012-OPQ', 'Omega Gear', 31.00);
     ```
     The database must perform two distinct operations:
-    -   **Table Write**: Add the new row for the Omega Gear to the `Products` table's data pages.
-    -   **Index Write**: Add a new entry to the `sku` index, mapping `'JKL-012-OPQ'` to the location of the new row 504.
+    - **Table Write**: Add the new row for the Omega Gear to the `Products` table's data pages.
+    - **Index Write**: Add a new entry to the `sku` index, mapping `'JKL-012-OPQ'` to the location of the new row 504.
 
-2.  **`DELETE`**: A product is discontinued.
+2. **`DELETE`**: A product is discontinued.
     ```sql
     DELETE FROM Products WHERE ProductID = 501;
     ```
     Again, the database must perform two operations to maintain consistency:
-    -   **Table Write**: Remove the row for the Quantum Widget (ID 501) from the table.
-    -   **Index Write**: Find and remove the entry for `'ABC-123-XYZ'` from the `sku` index. If this step were skipped, the index would contain a "dangling pointer" to a non-existent row, which could cause query errors.
+    - **Table Write**: Remove the row for the Quantum Widget (ID 501) from the table.
+    - **Index Write**: Find and remove the entry for `'ABC-123-XYZ'` from the `sku` index. If this step were skipped, the index would contain a "dangling pointer" to a non-existent row, which could cause query errors.
 
-3.  **`UPDATE`**: The SKU for a product is changed.
+3. **`UPDATE`**: The SKU for a product is changed.
     ```sql
     UPDATE Products SET Sku = 'DEF-457-NEW' WHERE ProductID = 502;
     ```
     This is often the most expensive operation from an indexing perspective.
-    -   **Table Write**: Update the `Sku` field in the row for the Hyper Sprocket (ID 502).
-    -   **Index Write**: This is effectively a delete followed by an insert. The database must find and remove the old index entry (`'DEF-456-UVW'`) and then insert the new index entry (`'DEF-457-NEW'`).
+    - **Table Write**: Update the `Sku` field in the row for the Hyper Sprocket (ID 502).
+    - **Index Write**: This is effectively a delete followed by an insert. The database must find and remove the old index entry (`'DEF-456-UVW'`) and then insert the new index entry (`'DEF-457-NEW'`).
 
-Notice that if we update a non-indexed column, the index maintenance cost is avoided. An update to the `Price` of the Nano Flange would only require a write to the table data; the `sku` index would be unaffected. This is why the write penalty is directly proportional to the number of indexes that cover the columns being modified. A table with five indexes could require up to six I/O operations for a single `INSERT`: one for the table data itself and one for each of the five indexes.
+If we update a non-indexed column, the index maintenance cost is avoided. An update to the `Price` of the Nano Flange would only require a write to the table data; the `sku` index would be unaffected. This is why the write penalty is directly proportional to the number of indexes that cover the columns being modified. A table with five indexes could require up to six I/O operations for a single `INSERT`: one for the table data itself and one for each of the five indexes.
 
-### BuzzDB's Approach: On-Demand Indexing
+### Building an Index on Demand
 
 Most transactional databases pay the write penalty on every single modification to ensure the index is always perfectly synchronized with the data. This is essential for applications like e-commerce or banking, where data must be immediately consistent and queryable. BuzzDB, however, demonstrates a different strategy that completely sidesteps the write penalty during data insertion: it builds its index on-demand, after all the data has been loaded.
 
 This design choice is immediately apparent in BuzzDB's [`main` (lines 637-643)](#ch7-main-623-644) function, which orchestrates the entire workflow.
 
 The logic is split into three distinct phases:
-1.  **Data Loading**: The `while` loop reads data from a file and calls `db.insert` for each row. During this phase, BuzzDB is focused exclusively on writing tuple data to its pages. It performs no index maintenance whatsoever, making the ingestion process extremely fast.
-2.  **Index Building**: Only after the last row has been inserted does the program make a single call to `db.scanTableToBuildIndex`. This function is responsible for creating the entire index from scratch.
-3.  **Querying**: Finally, `db.selectGroupBySum` is called, which can now use the newly built index to execute its query efficiently.
+1. **Data Loading**: The `while` loop reads data from a file and calls `db.insert` for each row. During this phase, BuzzDB is focused exclusively on writing tuple data to its pages. It performs no index maintenance whatsoever, making the ingestion process fast.
+2. **Index Building**: Only after the last row has been inserted does the program make a single call to `db.scanTableToBuildIndex`. This function is responsible for creating the entire index from scratch.
+3. **Querying**: Finally, `db.selectGroupBySum` is called, which can now use the newly built index to execute its query efficiently.
 
 This approach is analogous to our librarian ignoring the daily book deliveries and instead waiting for the entire year's acquisitions to arrive. Once the storeroom is full, they lock the doors for a week and build the entire card catalog in one massive, uninterrupted effort.
 
@@ -625,12 +580,12 @@ Either way, sooner or later a new sale of product 42 reaches `insertOrUpdate`. I
 
 #### Check Your Understanding
 
--   **Problem:** The current `BuzzDB::insert` method does not maintain the index. Describe the changes you would need to make to `BuzzDB::insert` to maintain the `HashIndex` incrementally. What are the performance implications of your change?
--   **Design Question:** Suppose you are designing a system to log and analyze web server traffic. Billions of log entries arrive per day. The data is written once and queried many times by analysts, but it is never updated or deleted. Would BuzzDB's on-demand indexing strategy be a good fit? Why or why not?
+- **Problem:** The current `BuzzDB::insert` method does not maintain the index. Describe the changes you would need to make to `BuzzDB::insert` to maintain the `HashIndex` incrementally. What are the performance implications of your change?
+- **Design Question:** Suppose you are designing a system to log and analyze web server traffic. Billions of log entries arrive per day. The data is written once and queried many times by analysts, but it is never updated or deleted. Would BuzzDB's on-demand indexing strategy be a good fit? Why or why not?
 
 ## Key Terms
 
-### What a lookup returns
+### Keys and Entries
 
 **Search key.** The attribute or group of attributes supplied to a lookup. Unlike a primary key, a search key may identify many rows.
 
@@ -638,7 +593,7 @@ Either way, sooner or later a new sale of product 42 reaches `insertOrUpdate`. I
 
 **Covering index.** An index that contains all the information needed to answer a particular query. Add one more requested column and the same index may no longer cover it.
 
-### What a lookup costs
+### Access Costs
 
 **Access path.** A way to get the rows a query needs. A table scan and an index lookup followed by record fetches are competing paths to the same result.
 
@@ -648,41 +603,48 @@ Either way, sooner or later a new sale of product 42 reaches `insertOrUpdate`. I
 
 ## Exercises
 
-### A total without a receipt
+### Information Lost in Aggregation
 
 The [hash index](#ch7-hashindex-488-515) receives `(4, 11), (4, 9), (8, 20)`. The shop wants the sum, number of sales, and largest individual sale for each key.
 
 1. Which answers survive in the map alone? Give a different input with the same map but different answers.
 2. What would you store for each key to support all three requests if sales can only be appended? Which field is hardest to maintain if a sale can be withdrawn?
 
-### One range, two layouts
+### Clustering and Range Scans
 
 Forty matching records lie on four consecutive pages in file A and on forty distinct pages in file B. Each cold index lookup reads three index pages for the entire range. Read each needed data page once. Each file has 32 nonmatching pages in addition to the pages holding matches.
 
 1. For each file, count page reads through the index and through a complete scan.
 2. If the query needs only the matching keys and every key is present in the index leaves, which cost changes?
 
-### The price of a second route
+### Maintaining a Second Index
 
 A parcel table is indexed by tracking number and destination. A parcel bound for Rome is rerouted to Lima without changing its tracking number. Both indexes store stable RIDs.
 
 1. List the entries that have to change. Give a lookup that exposes each possible omission.
 2. Repeat if the tracking index also stores the destination so it can answer a common request without fetching the row.
 
+### Cumulative Problem: Auditing the monthly total
+
+The store wants the monthly sum for each product and, on occasion, every original sale for one product. The file consists of the slotted pages of Chapter 4.
+
+1. Specify an index entry that answers the first request without reading the file and the second without scanning it. Give the changes required on deleting one sale.
+2. A product has 100 sales on ten different pages. Give two orders of the same record addresses that have different costs in the five-frame pool of Chapter 5. Count only data page reads.
+
 ## Recommended Papers
 
-### A choice for every table
+### Access Path Selection in System R
 
 [Access Path Selection in a Relational Database Management System](https://doi.org/10.1145/582095.582099)
 
 Patricia G. Selinger et al. *SIGMOD*, 1979.
 
-Which statistics would let the System R optimizer tell the two range layouts apart? Look for the distinction between index pages and data pages.
+Two ranges with the same number of answers may require different numbers of page reads. The System R estimates distinguish the cost of reaching an index entry from that of obtaining the record it names.
 
-### What lives at the leaves
+### B-Tree Organization
 
 [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776)
 
 Douglas Comer. *ACM Computing Surveys*, 1979.
 
-Compare the information available at an internal node and a leaf. Which organization would let the parcel service scan destinations in order?
+An internal entry can direct a search for a destination without describing a single parcel. What the leaf retains determines whether a report in destination order can be made without consulting the parcel file.

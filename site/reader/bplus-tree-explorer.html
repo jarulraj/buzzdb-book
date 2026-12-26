@@ -1,0 +1,21 @@
+<div class="lab-canvas">
+  <div class="lab-heading">
+    <strong id="tree-event"></strong>
+    <label>Keys per node <select id="tree-order" aria-label="Maximum keys per node">
+      <option>2</option><option selected>3</option><option>4</option><option>5</option>
+    </select></label>
+  </div>
+  <div id="tree-view" tabindex="0" aria-label="B+ tree diagram"></div>
+  <div class="lab-legend" id="tree-legend"></div>
+</div>
+<form id="tree-form">
+  <div class="tree-modes">
+    <label><input type="radio" name="mode" value="insert" checked>Insert</label>
+    <label><input type="radio" name="mode" value="lookup">Lookup</label>
+    <label><input type="radio" name="mode" value="range">Range</label>
+  </div>
+  <label><span id="tree-label">Key</span> <input id="tree-key" type="number" required min="0" max="999" value="11"></label>
+  <label id="tree-to" hidden>to <input id="tree-high" type="number" min="0" max="999" value="9"></label>
+  <button class="lab-action" type="submit">@icon(Play) Run</button>
+  <span id="tree-result"></span>
+</form>

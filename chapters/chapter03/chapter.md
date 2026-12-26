@@ -1,10 +1,16 @@
 # Chapter 3: Storage Hierarchy, Blocks, and I/O Cost
 
-BuzzDB reads and writes pages. Counting those transfers gives us a way to compare two algorithms before we implement either one.
+How much of a terabyte file must we read to obtain one order? Knowing the size of the order contributes very little to the answer.
 
-## Why Databases Live on Disk: The Storage Hierarchy
+Suppose we are given the number of the page containing the order. Our first problem is to compute its position in the file. Our second is to estimate the cost of fetching it. In making such estimates it matters a great deal whether we want one page here and another there, or a long succession of neighboring pages.
 
-A terabyte of sales records fits on a fairly ordinary drive. That's more than thirty times the memory of a server with 32 GB of RAM. Loading the whole table to look up one order is out of the question.
+> #### What changed in BuzzDB?
+>
+> The [page in v010](../chapter02/chapter.md#ch2-page-write-page-deserialize-190-219) is a collection of tuples which the program writes in succession. By v013 pages occupy fixed positions in a file. In v014 the arithmetic for finding a page belongs to the [storage manager](#ch3-storagemanager-load-storagemanag-332-354). A client supplies a page number.
+
+## The Storage Hierarchy
+
+Suppose the file occupies a terabyte and the machine has 32 GB of main memory. A procedure which first copies the entire file into an in-memory table is disqualified before we inquire how fast it can search the table.
 
 Most of the file can stay where it is. If we know which page holds the order, we need room in memory for that page and a way to fetch it. The disk copy also gives us **persistence**: when the program exits and its C++ objects disappear, we can still open the file tomorrow.
 
@@ -12,7 +18,7 @@ The first few lines of BuzzDB's `StorageManager` show how the two copies are rel
 
 #### `StorageManager` in `14-buzzdb.cpp:287-323` <a id="ch3-storagemanager-287-323"></a>
 
-An excerpt from the `StorageManager` class, which encapsulates all disk I/O operations like loading, flushing, and extending the database file.
+The constructor finds the length of the file before reading the pages. These are different operations. Only the first is necessary to determine how many complete pages the file contains.
 
 ```cpp {306-307,317-319}
 287	class StorageManager {
@@ -56,42 +62,26 @@ An excerpt from the `StorageManager` class, which encapsulates all disk I/O oper
 
 These two fundamental pressures—the need for persistence and the need to manage data at scale—are why database management systems exist. They are engineered from the ground up to solve these problems, and the solution begins with the recognition that data cannot, and should not, live exclusively in a computer's main memory. Instead, a DBMS must carefully manage data across a spectrum of storage technologies, a concept known as the storage hierarchy.
 
-### The Layers of the Storage Ladder
+### Capacity, Latency, and Cost
 
 A modern computer doesn't have just one type of storage. Instead, it employs a whole team of different storage media, each with its own strengths and weaknesses. This arrangement, called the **storage hierarchy**, is a deliberate trade-off between speed, capacity, and cost. Think of it like a ladder: the rungs at the top are the fastest to reach but are small and expensive, while the rungs at the bottom are vast and cheap but take much longer to access.
 
-At the very top of the hierarchy, closest to the CPU, are the **CPU registers** and **caches (L1, L2, L3)**. These are built directly into the processor chip and are made of extremely fast, expensive static RAM (SRAM). They hold the handful of bytes the CPU is actively working on *right now*. Access times are measured in nanoseconds or fractions of a nanosecond. Their capacity is tiny, measured in kilobytes or megabytes.
+At the very top of the hierarchy, closest to the CPU, are the **CPU registers** and **caches (L1, L2, L3)**. These are built directly into the processor chip and are made of fast, expensive static RAM (SRAM). They hold the handful of bytes the CPU is actively working on *right now*. Access times are measured in nanoseconds or fractions of a nanosecond. Their capacity is tiny, measured in kilobytes or megabytes.
 
-One step down is **main memory**, also known as Random Access Memory (RAM). This is the computer's primary workspace, holding the operating system, running applications, and the data they are actively manipulating. It's much larger than the CPU caches—measured in gigabytes—and significantly cheaper. However, it's also slower, with access times in the tens to hundreds of nanoseconds. Crucially, like the CPU caches, RAM is **volatile**. When the power goes off, its contents vanish.
+One step down is **main memory**, also known as Random Access Memory (RAM). This is the computer's primary workspace, holding the operating system, running applications, and the data they are actively manipulating. It's much larger than the CPU caches—measured in gigabytes—and significantly cheaper. However, it's also slower, with access times in the tens to hundreds of nanoseconds. Like the CPU caches, RAM is **volatile**. When the power goes off, its contents vanish.
 
 Below main memory lies **secondary storage**. This is where data lives persistently. This layer includes Solid-State Drives (SSDs) and Hard-Disk Drives (HDDs). These devices are **non-volatile**, meaning they retain data even without power. Their capacity is enormous, often measured in terabytes, and their cost per gigabyte is orders of magnitude lower than RAM. The trade-off is a dramatic drop in speed. Accessing data from an SSD takes microseconds, while a mechanical HDD can take milliseconds—thousands or even millions of times slower than accessing RAM.
 
-At the very bottom is **tertiary storage**, such as magnetic tapes or cloud archival services. This layer is used for backups and long-term archiving of massive datasets. It is incredibly cheap and can store petabytes of data, but accessing it can take seconds, minutes, or even hours.
+At the very bottom is **tertiary storage**, such as magnetic tapes or cloud archival services. This layer is used for backups and long-term archiving of large datasets. It is cheap and can store petabytes of data, but accessing it can take seconds, minutes, or even hours.
 
-We can visualize this hierarchy as a pyramid. The fastest, most expensive, and lowest-capacity media are at the narrow peak, while the slowest, cheapest, and highest-capacity media form the broad base.
+A page kept in memory and a copy of it on disk may contain exactly the same bytes. The two copies serve different purposes. We keep the first to avoid waiting for the second and the second because the first will not survive a loss of power.
 
-```text
-          ^  Faster, More Expensive per Byte, Volatile
-          |
-      +----------+
-      | CPU Cache|
-      +----------+
-      |   Main   |
-      |  Memory  |  <-- Volatile
-      +----------+
-      | Secondary|
-      | Storage  |  <-- Non-Volatile (Persistent)
-      | (SSD/HDD)|
-      +----------+
-      | Tertiary |
-      | Storage  |
-      |  (Tape)  |
-      +----------+
-          |
-          v  Slower, Cheaper per Byte, Persistent
+```scheme route
+CPU cache | Main memory | SSD or disk | Tape
+Cache line | Working pages | Database file | Archive
 ```
 
-The performance and cost characteristics of these layers differ by orders of magnitude. The following table provides typical values to illustrate the stark trade-offs a system designer faces.
+The order shown is approximately that of increasing access time. It is not a prescription to copy every block through all four devices. The figures in the table are illustrative.
 
 | Storage Type  | Typical Access Time | Typical Cost/GB (2023) | Typical Capacity | Volatility   |
 |---------------|---------------------|------------------------|------------------|--------------|
@@ -105,9 +95,9 @@ The performance and cost characteristics of these layers differ by orders of mag
 
 Looking at this table, the core challenge for a database system becomes clear. The data must ultimately reside in the cheap, capacious, and persistent secondary storage layer to satisfy the needs of scale and durability. However, the CPU can only operate on data that has been brought into the volatile, expensive, but lightning-fast upper layers (main memory and caches). Therefore, the database system must become an expert traffic cop, managing the constant flow of data between these disparate layers.
 
-### The Memory/Disk Boundary: The DBMS's Main Concern
+### Transfers Between Memory and Storage
 
-The most critical performance gap in the entire storage hierarchy is the chasm between main memory and secondary storage. The jump from nanoseconds (RAM) to microseconds or milliseconds (SSD/HDD) is not just a quantitative increase; it's a fundamental shift in the time scale of computation. An operation that takes 100 nanoseconds in RAM might take 10 milliseconds (10,000,000 nanoseconds) on an HDD. That's a 100,000x slowdown.
+The most critical performance gap in the entire storage hierarchy is the chasm between main memory and secondary storage. The jump from nanoseconds (RAM) to microseconds or milliseconds (SSD/HDD) is not just a quantitative increase; it's a shift in the time scale of computation. An operation that takes 100 nanoseconds in RAM might take 10 milliseconds (10,000,000 nanoseconds) on an HDD. That's a 100,000x slowdown.
 
 To put this in human terms, if a CPU cycle were one second, accessing RAM would be like grabbing a book off your desk (a few minutes). Accessing an SSD would be like running to your car and driving to the local library (a few days). Accessing an HDD would be like flying to a library in another country (several months). A database system that ignores this gap will perform abysmally.
 
@@ -117,15 +107,13 @@ BuzzDB provides a clear, tangible implementation of this principle in its `Stora
 
 The key pieces are in [`StorageManager` (lines 287-293)](#ch3-storagemanager-287-323).
 
-Here, `fileStream` is a C++ file stream object that directly represents the connection to the database file on secondary storage (the disk). The `pages` vector, on the other hand, is an in-memory data structure. It holds `SlottedPage` objects, which are the in-memory representation of the data blocks read from the file. This class literally holds both sides of the memory/disk boundary in its member variables.
+The two members of interest are `fileStream`, the stream associated with the database file, and `pages`, the vector of pointers to the pages in memory.
 
-The methods of `StorageManager` are explicit I/O operations. The [`load` (lines 332-343)](#ch3-storagemanager-load-storagemanag-332-354) method is responsible for reading data *from* disk *into* memory.
+[`load(page_id)` (lines 332-343)](#ch3-storagemanager-load-storagemanag-332-354) positions the stream at byte `page_id * PAGE_SIZE` and reads `PAGE_SIZE` bytes into a new `SlottedPage`. The multiplication tells us where to read. It doesn't tell us how long the read will take.
 
-When `load` is called, it first calculates the byte offset in the disk file using `page_id * PAGE_SIZE`. The call to `fileStream.seekg` moves the file pointer to that location—this is the "seek" part of a disk access, which can be very slow on a mechanical HDD. Then, `fileStream.read` pulls a `PAGE_SIZE` chunk of bytes from the disk and copies it into the memory allocated for the new `SlottedPage` object. This single method call triggers a costly I/O operation, the "trip to the library" we discussed.
+The converse operation is [`flush` (lines 347-353)](#ch3-storagemanager-load-storagemanag-332-354). It writes the contents of `pages[page_id]` to the same part of the file from which `load` read them.
 
-Conversely, the [`flush` (lines 347-353)](#ch3-storagemanager-load-storagemanag-332-354) method writes data *from* memory back *to* disk, making changes persistent.
-
-This method seeks to the correct position in the file and calls `fileStream.write`, copying the contents of the in-memory page (`pages[page_id]`) out to the disk file. The final `fileStream.flush()` requests that the operating system write the data to the physical device immediately, ensuring the change is durable. This is another expensive I/O operation.
+Suppose we change a page, write it, and read it back. The new contents tell us that the write took effect. They tell us remarkably little about the disk. The operating system can satisfy the read from its own copy in memory.
 
 The constructor of BuzzDB's [`StorageManager` (lines 296-319)](#ch3-storagemanager-287-323) reveals a key simplifying assumption in its design.
 
@@ -139,23 +127,21 @@ Understanding this boundary and the overwhelming cost of crossing it is the firs
 
 #### Check Your Understanding
 
-1.  **Quantitative Cost:** Using the "Typical Access Time" values from the table, how many main memory accesses could you perform in the time it takes to complete a single random read from an HDD? (Assume 100 ns for RAM and 10 ms for HDD). What does this ratio tell you about the importance of avoiding disk I/O?
+1. **Quantitative Cost:** Using the "Typical Access Time" values from the table, how many main memory accesses could you perform in the time it takes to complete a single random read from an HDD? (Assume 100 ns for RAM and 10 ms for HDD). What does this ratio tell you about the importance of avoiding disk I/O?
 
-2.  **Design Trade-offs:** The BuzzDB `StorageManager` loads the entire database into memory at startup.
-    *   What is the main performance advantage of this design *after* the database has been loaded?
-    *   What are two major disadvantages of this design? Under what specific conditions would this approach be completely unusable?
+2. **Design Trade-offs:** The BuzzDB `StorageManager` loads the entire database into memory at startup.
+    * What is the main performance advantage of this design *after* the database has been loaded?
+    * What are two major disadvantages of this design? Under what specific conditions would this approach be completely unusable?
 
-3.  **System Behavior:** If you were to run a program using BuzzDB's `StorageManager` to insert 1,000 records, and then you immediately shut the program down by pulling the power cord, would the records be saved? Why or why not? Refer to the `StorageManager`'s methods in your explanation.
+3. **System Behavior:** If you were to run a program using BuzzDB's `StorageManager` to insert 1,000 records, and then you immediately shut the program down by pulling the power cord, would the records be saved? Why or why not? Refer to the `StorageManager`'s methods in your explanation.
 
-## The Unit of I/O: Pages and Blocks
+## Pages and Device Blocks
 
-The storage manager can now find a page by number. Let's make the request smaller. A customer has returned one item, and we need to change a single integer in the sales file. If the integer takes four bytes, how many bytes will we read?
+In correcting a sale the clerk changes an amount occupying four bytes. How many bytes must be read to make the correction?
 
 The answer depends on who's asking. The C++ assignment concerns four bytes. BuzzDB's `load` method asks the file for `PAGE_SIZE` bytes. If the page is already cached, the storage device might see no read at all.
 
-This difference in units matters. A **page** is the fixed-size block the database moves between its file and memory. The device underneath has blocks of its own. We'll keep the two straight by following one request down the stack.
-
-Source excerpts:
+We shall count requests at a specified interface. A **page** is a unit chosen by the DBMS. A block of the storage device is a unit chosen independently. They can happen to be the same size.
 
 #### `BuzzDB::table` in `07-buzzdb.cpp:104-105` <a id="ch3-buzzdb-table-104-105"></a>
 
@@ -204,17 +190,17 @@ The constant that defines the size of a page in BuzzDB. This fixed size is the f
 162	static constexpr size_t PAGE_SIZE = 1024;  // Fixed page size
 ```
 
-### From a Vector of Tuples to a Page
+### A Page of Tuples
 
 In its earliest, purely in-memory incarnation, BuzzDB managed its data in the most straightforward way possible: a standard C++ vector. Each record, or `Tuple`, was stored in a [`std::vector` (line 105)](#ch3-buzzdb-table-104-105), a flexible, dynamically-sized array that lives entirely in main memory.
 
-This design is elegant in its simplicity. Adding a new tuple is a single `push_back` operation. The vector handles memory allocation automatically, growing as needed to accommodate more data. For a small, memory-resident dataset, this is a perfectly reasonable approach.
+Adding one tuple takes a call to `push_back`. If the vector runs out of space, it allocates more. A procedure for filling a page needs a different answer to the same circumstance.
 
 However, this design is fundamentally unsuited for a persistent, disk-based database. A `std::vector` is a complex in-memory object. It contains pointers to heap-allocated memory, and its internal capacity and size can change with every insertion or deletion. Simply writing the raw bytes of the `std::vector` object to a file would be meaningless; the pointers would be invalid the next time the program runs. Furthermore, if the dataset grew to be larger than available RAM, the program would crash.
 
 To solve this, BuzzDB evolves. It introduces a new abstraction that is explicitly designed to be the unit of storage and transfer: the [`Page` (lines 236-256)](#ch3-buzzdb-page-236-256).
 
-This change from `std::vector<...> table` to `Page page` is more than just a renaming. It represents a profound shift in the system's architecture. The `Page` class is not just a container; it is a self-aware block of data with a strict size limit and the built-in ability to persist itself. Let's examine its structure to see how it achieves this.
+A vector can grow. A page can refuse a tuple. For the first time the caller of the insertion routine has to decide where else to put a perfectly good record.
 
 ```cpp
 // From 10-buzzdb.cpp
@@ -252,11 +238,11 @@ public:
 
 The `Page` class introduces three critical concepts that the simple `std::vector` lacked:
 
-1.  **Bounded Size:** The `addTuple` method explicitly checks if adding a new tuple would exceed a predefined `PAGE_SIZE`. This is the first step toward managing a large dataset. Instead of a single, ever-growing container, the database will eventually be composed of many fixed-size pages.
-2.  **Physical Representation:** The `Page` knows how to convert its in-memory contents into a persistent, on-disk format. The `write` method (and its counterpart, `deserialize`) defines a clear, portable serialization format. It writes the number of tuples followed by the data for each tuple. This file can be read back later by any instance of the program to perfectly reconstruct the page in memory.
-3.  **The Unit of I/O:** The `Page` is now the quantum of data that the system moves between memory and disk. When the database needs data, it won't ask the operating system for a specific tuple; it will ask for an entire page. When it wants to save changes, it will write out the entire modified page. This decision to work with fixed-size blocks of data is not arbitrary; it is a direct consequence of how storage hardware and operating systems are designed.
+1. **Bounded Size:** The `addTuple` method explicitly checks if adding a new tuple would exceed a predefined `PAGE_SIZE`. This is the first step toward managing a large dataset. Instead of a single, ever-growing container, the database will eventually be composed of many fixed-size pages.
+2. **Physical Representation:** The `Page` knows how to convert its in-memory contents into a persistent, on-disk format. The `write` method (and its counterpart, `deserialize`) defines a clear, portable serialization format. It writes the number of tuples followed by the data for each tuple. This file can be read back later by any instance of the program to perfectly reconstruct the page in memory.
+3. **The Unit of I/O:** The `Page` is now the quantum of data that the system moves between memory and disk. When the database needs data, it won't ask the operating system for a specific tuple; it will ask for an entire page. When it wants to save changes, it will write out the entire modified page. This decision to work with fixed-size blocks of data is not arbitrary; it is a direct consequence of how storage hardware and operating systems are designed.
 
-### Why Fixed-Size Pages?
+### Fixed Page Sizes
 
 The introduction of a `PAGE_SIZE` constant might seem like an artificial constraint. Why limit a page to a specific size? Why not let it grow to fit the data it contains? The answer lies in the physics of storage devices and the layers of abstraction built on top of them.
 
@@ -270,9 +256,9 @@ A DBMS groups records into pages so it can request a whole neighborhood of recor
 
 That's a 1 KB page. The number is a design choice, and it changes as BuzzDB evolves. To see how a page fills up, let's go back to the simpler `Page` in v010, where `PAGE_SIZE` is still 4096 bytes.
 
-#### Worked Example: Tuples per Page
+#### Records per Page
 
-Let's calculate the storage capacity of a single page in the version of BuzzDB from `10-buzzdb.cpp`. The `insert` method in this version creates tuples with a fixed structure: two integers, one float, and the string "buzzdb".
+Calculate the storage capacity of a single page in the version of BuzzDB from `10-buzzdb.cpp`. The `insert` method in this version creates tuples with a fixed structure: two integers, one float, and the string "buzzdb".
 
 **Calculate tuple size.** Let's assume a four-byte `int` and a four-byte `float`.
 
@@ -294,71 +280,57 @@ After 215 insertions, `used_size` is `215 * 19 = 4085`. The 216th tuple would br
 
 What about the last 11 bytes? They're ours, all right. We just can't fit another 19-byte tuple into them. Space that's left unused *inside* an allocated unit like this is called **internal fragmentation**. A shorter tuple might still fit.
 
-### Addressing Records on Pages
+> #### True or false?
+>
+> In a file of 1,024-byte pages numbered from zero, with no file header, byte 3,072 is the first byte of page 3.
+>
+> **True.** Page 2 occupies offsets 2,048 through 3,071. Adding one gives the offset of page 3.
 
-Organizing data into pages solves the I/O efficiency problem, but it introduces a new challenge: addressing. When the data was in a `std::vector`, we could refer to a tuple by its index. `table[5]` would give us the sixth tuple. This worked because the entire vector was in memory, and its indices provided a simple, direct way to access elements.
+### Record Addresses
 
-Now, the data lives in a file on disk, potentially spanning hundreds or thousands of pages. A simple integer index is no longer sufficient. We need an address that can uniquely identify any tuple in the entire database. This address must be persistent—it can't be a memory pointer, which would become invalid as soon as the page is written to disk or the program restarts.
+The expression `table[5]` denotes the sixth entry in a vector. It does not name the same entry after we erase the first. A pointer into the vector has the further disadvantage that it cannot in general be used when the file is reopened.
 
-The standard solution in database systems is the **Record ID**, or **rid**. An rid is a persistent address that uniquely identifies a record. It is typically composed of two parts:
+An index needs a name for a record that remains useful when the record is moved on its page. A common **record identifier** (RID) has two parts:
 
 `rid = (page_id, slot_id)`
 
-1.  **Page ID:** An integer that identifies which page in the database file contains the record. To fetch the record, the DBMS uses the `page_id` to calculate the offset in the file (e.g., `offset = page_id * PAGE_SIZE`) and reads the corresponding page into memory.
-2.  **Slot ID (or Slot Number):** An integer that identifies the record's location *within* that page.
+1. **Page ID:** An integer that identifies which page in the database file contains the record. To fetch the record, the DBMS uses the `page_id` to calculate the offset in the file (e.g., `offset = page_id * PAGE_SIZE`) and reads the corresponding page into memory.
+2. **Slot ID (or Slot Number):** An integer that identifies the record's location *within* that page.
 
 The `page_id` is straightforward, but the `slot_id` requires careful design. A naive approach would be to use the record's index within the page, just like with a vector. For example, `(page_id=10, slot_id=5)` would mean "the sixth record on page 10." The `Page` class in `10-buzzdb.cpp` uses this implicit indexing model, as seen in its `deleteTuple` method, which takes a `size_t index`.
 
-However, this naive approach has a critical flaw. What happens if we delete the record at `slot_id=2`? If we pack the remaining records to fill the empty space, then the records previously at slots 3, 4, and 5 will now be at slots 2, 3, and 4. Their addresses have all changed! Any other part of the database that was holding an rid pointing to these records (like an index, which we will discuss in a later chapter) would now be pointing to the wrong data. This is often called the "shifting records" problem.
+Delete the record in slot 2. If we move the former occupants of slots 3, 4 and 5 down one position and renumber them, an index entry for slot 3 will still locate a record. Unfortunately, it will be the record formerly in slot 4. A search that fails would be less misleading.
 
-To solve this, modern databases use a level of indirection within the page, a technique known as a **slotted page**. The page is organized into three main sections: a header, a slot array, and the tuple data itself.
+A **slotted page** interposes a directory between the identifier and the bytes of the record. Here is one arrangement, with byte addresses increasing to the right.
 
-```
-            A Slotted Page Layout
-+-------------------------------------------------+
-| Page Header (e.g., num_slots, free_space_ptr)   |
-+-------------------------------------------------+<-- Start of Page
-|                                                 |
-|                  Free Space                     |
-|                                                 |
-+-------------------------------------------------+<-- Free Space Pointer
-| Tuple 3 | Tuple 2 | Tuple 1 (data grows "down") |
-+-------------------------------------------------+
-| Slot 1 | Slot 2 | Slot 3 (slot array grows "up")|
-+-------------------------------------------------+<-- End of Page
+```layout page
+Header | Slot directory | Free space | Records
+Page information | Grows right | Available to either | Grow left
 ```
 
-Here's how it works:
+A directory entry gives the offset and length of a record. If we move the record, we change the offset in one entry. The index need not be consulted. If we delete the record in slot 2, we mark slot 2 vacant and leave the entry for slot 3 alone.
 
-*   **Page Header:** Contains metadata about the page, such as the number of slots currently in use and a pointer to the start of the free space.
-*   **Tuple Data:** The actual tuple data is packed at the end of the page, growing backward toward the header.
-*   **Slot Array (or Slot Directory):** A fixed-size array of "slots" grows forward from the beginning of the page (just after the header). The `slot_id` from the rid is a direct index into this array. Each slot contains two pieces of information: the offset of the corresponding tuple within the page and its length.
+A vacant slot may subsequently be reused. An old reference to slot 2 must therefore be removed or made distinguishable from a reference to its new occupant.
 
-Now, the rid `(page_id, slot_id=2)` no longer means "the third tuple." It means "go to page `page_id`, look at the third entry in its slot array, and use the offset stored there to find the actual tuple data."
-
-This indirection elegantly solves the shifting records problem. If we want to delete the tuple corresponding to slot 2, we can simply mark that slot as empty (e.g., by setting its offset to null). The actual tuple data can be left in place or garbage collected later. If we need to move a tuple within the page to compact free space, we can do so freely. The only thing we need to update is the single offset value in its corresponding slot. The rid `(page_id, slot_id)` remains constant and valid throughout the life of the record, providing a stable, persistent address that higher-level database structures can rely on.
-
-The transition from a simple vector to a paged structure is the first and most crucial step in building a real database system. The page becomes the fundamental unit of concurrency, recovery, and buffer management. By understanding how data is organized into pages and how records are addressed within them, we have laid the groundwork for exploring the more complex components of the database engine.
+The diagram shows a directory that can grow. BuzzDB v014 reserves space for 100 slots at the beginning of the page. Chapter 4 considers the consequences of that choice.
 
 ---
 
 #### Check Your Understanding
 
-1.  **The `rid`:** Why is an address like `(page_id, memory_pointer)` a poor design for a record ID in a disk-based database?
-2.  **Page Capacity:** Assume a future version of BuzzDB implements a slotted page layout. The page header takes up 16 bytes. Each slot in the slot array is 8 bytes (4 for offset, 4 for length). Assuming each record now occupies exactly 19 bytes on disk, what is the maximum number of tuples that can now fit on a single 1024-byte page? (Hint: The space used by a tuple and its corresponding slot must both be accounted for).
-3.  **Design Trade-offs:** When a tuple is deleted from a slotted page, its slot is freed up. What are the pros and cons of (a) immediately reusing that slot for the next inserted tuple versus (b) only ever appending new slots to the end of the slot array?
+1. **The `rid`:** Why is an address like `(page_id, memory_pointer)` a poor design for a record ID in a disk-based database?
+2. **Page Capacity:** Assume a future version of BuzzDB implements a slotted page layout. The page header takes up 16 bytes. Each slot in the slot array is 8 bytes (4 for offset, 4 for length). Assuming each record now occupies exactly 19 bytes on disk, what is the maximum number of tuples that can now fit on a single 1024-byte page? (Hint: The space used by a tuple and its corresponding slot must both be accounted for).
+3. **Design Trade-offs:** When a tuple is deleted from a slotted page, its slot is freed up. What are the pros and cons of (a) immediately reusing that slot for the next inserted tuple versus (b) only ever appending new slots to the end of the slot array?
 
-## Managing Pages: The Storage Manager
+## File Access in BuzzDB
 
-When building a database system from the ground up, initial versions often mix different responsibilities into a single, monolithic class. It's a natural starting point: you need to open a file, read some data, process a query, and write the results back. It seems simplest to put all that logic in one place. This approach works for a prototype, but as the system grows, this entanglement of concerns becomes a significant liability. Code that handles high-level query logic, like parsing SQL or managing an index, becomes cluttered with low-level details about file handles, byte offsets, and I/O buffering.
+Suppose we decide to put a header of 100 bytes at the start of each file. For a page of size `P` numbered `i` from zero, the offset changes from `i * P` to `100 + i * P`. Which parts of BuzzDB should we have to revise?
 
-This creates a maintenance nightmare. If you want to change how the system reads from disk—perhaps to add better error handling or switch to a more efficient I/O library—you have to hunt through query processing code to find all the places where the file is touched. Conversely, if you want to improve a query algorithm, you have to navigate a minefield of file management code. This tight coupling makes the system brittle, difficult to test, and hard for new developers to understand. The solution is a core principle of software engineering: separation of concerns. We can dramatically improve the system's design by isolating all disk and file management logic into a dedicated component. In a database system, this component is typically called the **storage manager** or disk manager. Its sole job is to provide an abstraction over the physical storage, presenting the rest of the database with a clean, simple API for interacting with pages on disk.
-
-Source excerpts:
+There is a fairly good test for the proposed division of work. A routine that computes the total of some sales should have no occasion to know that we added the header. The routine that reads page 7 had better know. Compare the places where the two versions of BuzzDB open the file, calculate its length and position the stream.
 
 #### `BuzzDB` in `13-buzzdb.cpp:313-352` <a id="ch3-buzzdb-313-352"></a>
 
-Demonstrates the 'before' state where the main `BuzzDB` class is responsible for all file management, page loading, and extending the database file, mixing application logic with storage concerns.
+In v013 the class that deals with tuples also opens the file and determines its length. A change of file format therefore concerns this class directly.
 
 ```cpp {319,336-338,346-348}
 313	class BuzzDB {
@@ -485,9 +457,9 @@ The method for allocating a new, empty page on disk and adding it to the databas
 379	    }
 ```
 
-### The Problem with Mixed Concerns
+### File Operations in the Table Manager
 
-Let's examine an early version of BuzzDB to see this problem in practice. In this version, the main `BuzzDB` class is responsible for everything. It manages an in-memory index, holds the collection of pages, and directly manipulates the database file on disk.
+Consider an early version of BuzzDB to see this problem in practice. In this version, the main `BuzzDB` class is responsible for everything. It manages an in-memory index, holds the collection of pages, and directly manipulates the database file on disk.
 
 Consider the definition and constructor of the `BuzzDB` class before the storage manager was introduced:
 
@@ -534,22 +506,22 @@ public:
 The `BuzzDB` class has a `std::fstream file` member, giving it direct control over the database file. The constructor is a complex block of logic that checks if the file exists, creates it if not, opens it, calculates the number of pages based on the file size, and then proceeds to load every single page from disk into the `pages` vector. It even calls a helper method, `extendDatabaseFile`, to grow the file if it's empty.
 
 This design tangles several distinct responsibilities:
-1.  **Application Logic:** Managing the `index`.
-2.  **Buffer Management:** Holding the collection of in-memory `pages`.
-3.  **File Management:** Owning and manipulating the `file` handle.
-4.  **I/O Operations:** Reading pages from disk (`SlottedPage::deserialize`) and writing new pages (`extendDatabaseFile`).
+1. **Application Logic:** Managing the `index`.
+2. **Buffer Management:** Holding the collection of in-memory `pages`.
+3. **File Management:** Owning and manipulating the `file` handle.
+4. **I/O Operations:** Reading pages from disk (`SlottedPage::deserialize`) and writing new pages (`extendDatabaseFile`).
 
-Now, let's look at the same `BuzzDB` class after a crucial refactoring that introduced a [`StorageManager` (lines 383-395)](#ch3-buzzdb-383-397).
+Consider the same `BuzzDB` class after a crucial refactoring that introduced a [`StorageManager` (lines 383-395)](#ch3-buzzdb-383-397).
 
 The transformation is dramatic. The `BuzzDB` class no longer has a file handle, a `pages` vector, or a `num_pages` counter. All of that has been moved. The constructor is now trivial. The class simply declares a `StorageManager sm;` member. All the complex logic for file creation, opening, sizing, and loading is now encapsulated within the `StorageManager`'s own constructor.
 
 This new design is far superior. The `BuzzDB` class can now focus on its primary responsibilities: managing the index and executing queries. When it needs a page, it doesn't perform the I/O itself. Instead, it makes a simple request to its `sm` member, like `sm.load(page_id)`. The `StorageManager` handles the messy details of seeking to the right byte offset and reading the data. This clean separation of concerns makes the code easier to read, test, and evolve.
 
-### Anatomy of the Storage Manager
+### The Storage Manager Interface
 
-The `StorageManager` acts as a gatekeeper for the database file. It is the only component in the system that is allowed to directly read from or write to the file. This centralization of I/O logic is the key to its power. By creating this abstraction, we establish a contract: the rest of the database system interacts with *pages*, while the storage manager is responsible for translating those page-level requests into byte-level operations on a file.
+Suppose a file acquires a header. Every page in it then starts at a different byte offset. There is some advantage in having only one class to change.
 
-Let's look at the structure of the `StorageManager` in BuzzDB. It contains the state that was previously scattered inside the `BuzzDB` class.
+The following sketch makes the file stream private. In [v014](#ch3-storagemanager-287-323) the stream is public and the file name is `buzzdb.dat`. In this respect the sketch imposes a restriction that the program does not.
 
 ```cpp
 class StorageManager {
@@ -569,100 +541,79 @@ public:
 };
 ```
 
-The key members are:
-*   `fileStream`: An `std::fstream` object that holds the open connection to the database file on disk. This is kept private to ensure that no outside component can bypass the storage manager's API.
-*   `num_pages`: A counter that tracks the total number of pages in the database file. This is the authoritative source for the database's size.
-*   `pages`: A `std::vector` of `SlottedPage` pointers. In this version of BuzzDB, this vector acts as a simple in-memory cache, or **buffer pool**. At startup, it loads every page from the database file into this vector, and all subsequent operations work on these in-memory copies.
+A `BuzzDB` object contains a `StorageManager` named `sm`. In v014 its constructor divides the length of `buzzdb.dat` by the page size to obtain `num_pages`. It loads each existing page into `pages`. If the file is empty, it calls [`extend`](#ch3-storagemanager-extend-357-379).
 
-The relationship between the main `BuzzDB` engine and the `StorageManager` can be visualized as a clear hierarchy of responsibility.
-
-```
-+-----------------+
-|     BuzzDB      |
-|-----------------|
-| - index         |
-| - sm            | --owns--> +--------------------+
-+-----------------+           |   StorageManager   |
-      |                       |--------------------|
-      | requests page         | - fileStream       | (private)
-      '---------------------> | - num_pages        |
-        (e.g., sm.load(5))    | - pages (vector)   |
-                              +--------------------+
-                                        |
-                                        | interacts with
-                                        v
-                               +------------------+
-                               | buzz.db (file)   |
-                               +------------------+
+```scheme route
+BuzzDB | StorageManager | buzzdb.dat
+sm | load and flush | 1024-byte pages
 ```
 
-When a `BuzzDB` instance is created, its `sm` member is automatically constructed. The `StorageManager`'s constructor then performs the startup sequence: it opens `buzz.db`, determines how many pages it contains, and populates its `pages` vector by reading the entire file. From that point on, the `BuzzDB` object can operate on the data by asking the `StorageManager` for the pages it needs.
+Subsequent references to `sm.pages[3]` need not read the file again. Calling `sm.load(3)` explicitly does issue another stream read.
 
-### Core I/O Primitives: `load` and `flush`
+### Page Operations
 
-At the heart of the storage manager are two fundamental operations that move data between the disk and main memory: `load` and `flush`. These methods represent the smallest unit of I/O in the database. Every time the system needs to read a page that isn't already in memory or write a modified page back to disk to make it durable, one of these methods will be called.
+The operations `load` and `flush` must agree about the location of a page. Agreement on its size alone is insufficient.
 
-#### Loading a Page from Disk
+#### Reading a Page
 
-The [`load` (lines 332-343)](#ch3-storagemanager-load-storagemanag-332-354) method is responsible for reading a single page from the database file into a newly allocated block of memory.
+[`load`](#ch3-storagemanager-load-storagemanag-332-354) numbers pages from zero. In v014 the file has no header and [`PAGE_SIZE`](#ch3-page-size-162-162) is 1024. Hence page 3 begins at byte `3 * 1024 = 3072`. Its last byte is 4095, not 4096.
 
-Let's break down this critical operation step-by-step:
+```storage offset 2
+File bytes 3072 through 4095
+Page | +3
+Starts at | 3072
+Ends at | 4095
+Bytes used | [1024]
+```
 
-1.  **Calculate the Offset:** The first line, `fileStream.seekg(page_id * PAGE_SIZE, std::ios::beg)`, is the most important. It tells the file stream where to start reading. The database file is treated as a contiguous array of pages. To find the starting position of any given page, we use the simple formula:
+The procedure positions the input stream with `seekg`, allocates a `SlottedPage`, and reads 1024 bytes into its buffer. It returns a `std::unique_ptr` to the page. A stream read is a request to the file system. It does not establish that the device was consulted.
 
-    `offset = page_id * PAGE_SIZE`
+Now request two consecutive bytes starting at 4095. Suppose neither page is in memory and the system reads whole pages.
 
-    The `seekg` function ("seek get") moves the file's read pointer to this calculated byte offset, measured from the beginning of the file (`std::ios::beg`).
+```storage crossing 2
+File bytes 4095 through 4096
+Page | +3 | +4
+Starts at | 3072 | 4096
+Ends at | 4095 | 5119
+Bytes used | [1] | [1]
+```
 
-2.  **Allocate Memory:** `auto page = std::make_unique<SlottedPage>();` creates a new `SlottedPage` object on the heap. This object contains a buffer of `PAGE_SIZE` bytes, ready to receive the data from the disk.
+One byte comes from each page. The request uses two bytes and causes 2048 bytes to be read. Moving the request back one byte halves the transfer.
 
-3.  **Perform the Read:** `fileStream.read(page->page_data.get(), PAGE_SIZE)` executes the actual I/O. It reads exactly `PAGE_SIZE` bytes from the current position in the file (which we set with `seekg`) and copies them directly into the memory buffer of the `SlottedPage` object. This is a single, blocking I/O call.
+For a request of length `n > 0` at byte `b` in a file of pages of size `P`, the first page is `floor(b / P)` and the last is `floor((b + n - 1) / P)`. The subtraction of one is necessary when the request ends exactly at a page boundary. With a file header of `H` bytes, page `i` starts at `H + i * P`.
 
-4.  **Return the Page:** The method returns the `std::unique_ptr<SlottedPage>`, transferring ownership of the newly loaded page to the caller.
+#### Writing a Page
 
-Let's trace a concrete example. Suppose `PAGE_SIZE` is 4096 bytes and the query processor needs to access data on page 3. It would call `sm.load(3)`.
+To write page 3, [`flush` (lines 347-353)](#ch3-storagemanager-load-storagemanag-332-354) must replace bytes 3072 through 4095. The calculation is the same as for `load`.
 
-| Step | Action | Calculation/Result |
-| :--- | :--- | :--- |
-| 1 | Calculate offset | `3 * 4096 = 12288` |
-| 2 | Seek file pointer | `fileStream.seekg(12288, ...)` |
-| 3 | Allocate buffer | A new 4096-byte buffer is created in memory. |
-| 4 | Read from disk | 4096 bytes are read starting from byte 12288 of `buzz.db`. |
-| 5 | Return result | A pointer to the in-memory page is returned. |
+1. `page_id * PAGE_SIZE` gives the offset, 3072.
+2. `fileStream.seekp(page_offset, std::ios::beg)` positions the stream for output.
+3. `fileStream.write` takes 1024 bytes from `pages[3]->page_data`.
+4. `fileStream.flush()` passes any remaining buffered output from the C++ stream to the operating system.
 
-This `load` primitive is the foundation for all data retrieval. Any time the database needs to access a tuple, it must first identify the `page_id` where that tuple resides and then use `load` to bring that page into memory.
+There may still be a copy of the old page on the device and a copy of the new page in the operating system's cache. If the machine loses power now, the new page can be lost. BuzzDB v014 makes no further request to synchronize the file with the device. In Chapter 18 we shall see why the order in which such requests are made matters as much as their completion.
 
-#### Flushing a Page to Disk
+> #### True or false?
+>
+> Opening an existing file of ten pages in v014 calls `load` ten times, even if the first request is for page 0 alone.
+>
+> **True.** The constructor iterates over the pages of the file. The request made after construction cannot shorten that loop.
 
-The `flush` method is the inverse of `load`. It takes an in-memory page that has been modified and writes its contents back to the corresponding location in the database file, making the changes permanent ([lines 347-353](#ch3-storagemanager-load-storagemanag-332-354)).
-
-The process is symmetric to loading:
-
-1.  **Calculate the Offset:** `size_t page_offset = page_id * PAGE_SIZE;` uses the same formula to determine where the page lives in the file.
-
-2.  **Seek the Write Pointer:** `fileStream.seekp(page_offset, std::ios::beg)` moves the file's *write* pointer (`seekp` for "seek put") to the correct location. It's important that operating systems maintain separate read and write pointers for a file, and here we are explicitly setting the location for the next write.
-
-3.  **Perform the Write:** `fileStream.write(pages[page_id]->page_data.get(), PAGE_SIZE)` executes the I/O. It finds the in-memory copy of the page in the `pages` vector, gets a pointer to its raw byte buffer, and writes `PAGE_SIZE` bytes from that buffer to the file. This overwrites the old version of the page on disk.
-
-4.  **Force to Disk:** `fileStream.flush()` is a crucial final step. Modern operating systems heavily buffer file writes in memory for performance. A call to `write` may only copy the data to an OS buffer, not to the physical disk itself. If the system were to crash before the OS buffer is written, the change would be lost. `fileStream.flush()` requests that the operating system write its buffers for this file to the underlying storage device immediately, providing a guarantee of durability.
-
-Together, `load` and `flush` form a clean and simple API for moving data. The rest of the database system no longer needs to know about file offsets or I/O buffering; it can simply think in terms of page IDs.
-
-### Growing the Database: The `extend` Method
+### File Extension
 
 A database is not a static file; it must be able to grow as new data is inserted. When all existing pages are full, the system needs to allocate a new, empty page. The `StorageManager` is responsible for this process through its [`extend` (lines 357-378)](#ch3-storagemanager-extend-357-379) method.
 
 This method orchestrates the allocation of a new page on disk and integrates it into the storage manager's in-memory state.
 
-1.  **Create an Empty Page:** First, an `empty_slotted_page` is created in memory. This is a `SlottedPage` that has been initialized to a valid but empty state, with its header set up correctly.
+1. **Create an Empty Page:** First, an `empty_slotted_page` is created in memory. This is a `SlottedPage` that has been initialized to a valid but empty state, with its header set up correctly.
 
-2.  **Seek to the End:** The call `fileStream.seekp(0, std::ios::end)` is the key to growing the file. It moves the write pointer not to a calculated offset, but to the very end of the file.
+2. **Seek to the End:** The call `fileStream.seekp(0, std::ios::end)` is the key to growing the file. It moves the write pointer not to a calculated offset, but to the very end of the file.
 
-3.  **Append the Page:** The `fileStream.write(...)` call now appends the `PAGE_SIZE` bytes of the empty page to the end of the file, increasing its total size. The `flush()` call ensures this extension is durable.
+3. **Append the Page:** `fileStream.write` appends `PAGE_SIZE` bytes. The call to `flush()` empties the stream's output buffer before the manager reads the page back.
 
-4.  **Update Metadata:** The storage manager increments its internal `num_pages` counter. This is critical; the manager's view of the database size must remain consistent with the physical file's size.
+4. **Update Metadata:** The storage manager increments its internal `num_pages` counter. This is critical; the manager's view of the database size must remain consistent with the physical file's size.
 
-5.  **Load into Buffer Pool:** Finally, the newly created page is loaded into the `pages` vector. This ensures that BuzzDB's simple buffer pool, which expects to hold all pages, is kept up-to-date. The new page is now available for use, and the system can begin inserting tuples into it.
+5. **Load into Buffer Pool:** Finally, the newly created page is loaded into the `pages` vector. This ensures that BuzzDB's simple buffer pool, which expects to hold all pages, is kept up-to-date. The new page is now available for use, and the system can begin inserting tuples into it.
 
 By centralizing file growth logic in the `extend` method, the `StorageManager` maintains its role as the sole authority on the physical layout of the database. This prevents a scenario where one part of the system tries to write to a page that another part doesn't even know exists. This abstraction is the first step toward building a robust and scalable database storage layer.
 
@@ -670,27 +621,25 @@ By centralizing file growth logic in the `extend` method, the `StorageManager` m
 
 #### Check Your Understanding
 
-1.  **Refactoring for Flexibility:** Suppose you need to change the `PAGE_SIZE` from 4096 to 8192 bytes. In the "after" design with the `StorageManager`, which files and functions would you need to examine and potentially change? How does this compare to the "before" design?
+1. **Refactoring for Flexibility:** Suppose you need to change the `PAGE_SIZE` from 4096 to 8192 bytes. In the "after" design with the `StorageManager`, which files and functions would you need to examine and potentially change? How does this compare to the "before" design?
 
-2.  **Scalability Limits:** The current `StorageManager` constructor loads every page from the database file into its `pages` vector at startup. Describe two major problems with this approach for a database that is 100 GB in size.
+2. **Scalability Limits:** The current `StorageManager` constructor loads every page from the database file into its `pages` vector at startup. Describe two major problems with this approach for a database that is 100 GB in size.
 
-3.  **Offset Calculation:** If `PAGE_SIZE` is 4096 bytes, what byte offset would `flush(100)` seek to before writing?
+3. **Offset Calculation:** If `PAGE_SIZE` is 4096 bytes, what byte offset would `flush(100)` seek to before writing?
 
-4.  **Durability:** A developer proposes removing the `fileStream.flush()` call from the `flush` method to improve performance, arguing that the operating system will eventually write the data anyway. Explain the risk of this change in the context of a database transaction that a user expects to be permanent once it completes.
+4. **Durability:** A program calls `flush`, reopens the file, and reads the new contents of the page. Which copies of the page could have supplied the bytes? Does the experiment establish that the page would survive a power failure?
 
-## The Cost of I/O: A Simple Performance Model
+## An I/O Cost Model
 
-Imagine you've built the first version of a database system. It can store data, and it can retrieve it. You run a simple query to find a single customer record in a file containing a million customers. You hit "enter," and you wait. And wait. The CPU meter on your machine is barely moving, but the hard drive activity light is blinking furiously. Seconds, maybe even minutes, tick by before the result appears. Why is it so slow? The computer's processor can execute billions of instructions per second, yet this seemingly simple task brings the system to a crawl.
+We want to compare two procedures for finding ten records in a file of a thousand pages. One examines every page. The other has been given the ten record addresses. It may need ten pages or just one. The number of records returned is the same in all three cases.
 
-The bottleneck isn't the speed of the processor or the amount of memory. The bottleneck is the enormous time gap between the electronic speed of the CPU and the mechanical slowness of the storage device. To process data, it must first be moved from persistent storage (like a hard disk drive or solid-state drive) into main memory. This journey, called an I/O (Input/Output) operation, is often the most expensive part of any database query. The processor spends most of its time waiting for the data to arrive.
+For the present let us count page transfers. We charge for reading the pages on which the records occur. We have yet to charge for obtaining the addresses. Omitting this second charge is legitimate when comparing two retrieval procedures given the same list of addresses; it would be a considerable concession to an index if only one procedure had to build it.
 
-To build efficient database systems, we cannot treat all operations as equal. We must understand the physical realities of data storage and develop a way to measure and compare the performance of our algorithms in terms_of their I/O cost. This section introduces a simple but powerful performance model based on one central idea: in a database, the most important resource to manage is not CPU cycles, but disk access. By learning to count and minimize I/O, we can design systems that are orders of magnitude faster.
-
-Source excerpts:
+The following example separates the work of reading a file from the work of examining rows already in memory.
 
 #### `BuzzDB::scanTableToBuildIndex` in `14-buzzdb.cpp:453-475` <a id="ch3-buzzdb-scantabletobuildindex-453-475"></a>
 
-A concrete example of a sequential scan, where the system iterates through all pages to process their contents. This is a fundamental operation to analyze with an I/O cost model.
+A concrete example of a sequential scan, where the system iterates through all pages to process their contents. This is an operation to analyze with an I/O cost model.
 
 ```cpp {457-461}
 453	    void scanTableToBuildIndex(){
@@ -720,87 +669,27 @@ A concrete example of a sequential scan, where the system iterates through all p
 
 See [`StorageManager` (lines 332-354)](#ch3-storagemanager-load-storagemanag-332-354).
 
-### The Physics of Disk Access
+### Components of Disk Access Time
 
-To understand why I/O is so expensive, we need to look inside a traditional Hard Disk Drive (HDD), which for decades was the primary storage medium for databases. While Solid-State Drives (SSDs) are now common, the design principles developed for HDDs remain profoundly influential, and HDDs are still widely used for cost-effective bulk storage.
+For a rotating hard disk drive (HDD) we can account separately for the time spent reaching a block and the time spent transferring it. A solid-state drive (SSD) has no moving head, so we shall have to reconsider the first charge.
 
-An HDD is a mechanical device. It stores data on a set of spinning platters coated with a magnetic material. A read/write head, attached to an actuator arm, moves across the surface of the platters to access the data. Think of it like a sophisticated record player, but with multiple platters and heads, and spinning at thousands of revolutions per minute (RPM).
+Suppose the head must move to another track. The **seek time** is the time for this movement. The **rotational latency** is the subsequent wait for the beginning of the block. At 7,200 revolutions per minute one turn takes about 8.33 ms. If the initial angular position is uniformly distributed, the mean wait is half a turn.
 
-When the database requests a page of data from a specific location on the disk, the HDD must perform three distinct steps to fulfill the request:
+The **transfer time** is the block size divided by the transfer rate. For arithmetic convenience use a 4,000-byte block and 100,000,000 bytes per second. The transfer takes 0.04 ms. With an 8 ms seek and 4 ms rotational delay the request takes 12.04 ms. Under these assumptions doubling the transfer rate would save only 0.02 ms.
 
-1.  **Seek Time:** The actuator arm must physically move the read/write head from its current position to the correct circular track on the platter. This is a mechanical movement, like a robotic arm swinging into place. It is the slowest part of the process, typically taking several milliseconds (ms).
-2.  **Rotational Latency (or Rotational Delay):** Once the head is over the correct track, it must wait for the platter to spin around until the desired data block (or sector) is directly underneath it. On average, this takes half a revolution. For a disk spinning at 7,200 RPM, a full rotation takes about 8.3ms, so the average rotational latency is around 4.15ms. This is another mechanical delay.
-3.  **Transfer Time:** Once the head is positioned and the data is spinning underneath it, the data can be read from the magnetic surface and transferred to the system's memory. This part is electronic and is very fast compared to the mechanical delays. The transfer rate depends on the density of the data on the platter and the speed of the connection, but it's typically measured in megabytes per second (MB/s).
+### Random and Sequential Access
 
-The total time to read a single, randomly located page from disk is the sum of these three components:
+Let `s` be the time to position the head, including rotation, and `t` the time to transfer one block. Suppose we require `n` blocks. If every block requires a fresh positioning, **random access** costs `n * (s + t)`. If one positioning suffices for the whole run, **sequential access** costs `s + n * t`.
 
-*Time<sub>I/O</sub> = Seek Time + Rotational Latency + Transfer Time*
-
-The crucial insight is that for a single small read, the first two components—the mechanical delays—completely dominate the total time. Reading a 4KB page from a disk with a 100 MB/s transfer rate takes only 0.04ms. If the seek time is 8ms and the rotational latency is 4ms, the total time is `8ms + 4ms + 0.04ms = 12.04ms`. The actual data transfer accounts for less than 0.4% of the total time! The other 99.6% is spent just getting the head to the right place.
-
-We can visualize the breakdown of a single random I/O operation on a timeline:
-
-```
-A Single Random I/O Request (e.g., 12.04 ms total)
-|--------------------------------| Seek Time (e.g., 8 ms)
-                                 |----------------| Rotational Latency (e.g., 4 ms)
-                                                  |·| Transfer Time (e.g., 0.04 ms)
-|-------------------------------------------------|>
-0 ms                                              ~12 ms
+```storage disk 3
+Rotating disk: 100 pages
+One run | Seek | Rotation | Transfer
+Time (ms) | 8 | 4 | [4]
+One run: 16 ms
+Separate seeks: 1204 ms
 ```
 
-This diagram makes the disparity clear. The vast majority of the time is spent on mechanical positioning. This physical reality has a profound implication for how we design database software: the number of times we ask the disk to move its head to a new, random location is the primary driver of performance.
-
-### The Crucial Difference: Random vs. Sequential I/O
-
-The analysis above explains the cost of reading one page from a random location. But what if we need to read many pages? This is where the distinction between *random I/O* and *sequential I/O* becomes the single most important concept for understanding storage performance.
-
-*   **Random I/O** occurs when we access pages that are scattered across different locations on the disk. To read 100 different pages stored at 100 random locations, the disk must perform 100 separate seek and rotational delay operations. The total time is roughly 100 times the cost of a single random I/O.
-
-*   **Sequential I/O** occurs when we access pages that are stored contiguously on the disk, one after the other on the same track (or adjacent tracks). To read 100 sequential pages, the disk pays the price of one seek and one rotational delay to get to the *first* page. After that, the remaining 99 pages can be read as they spin under the head, with no additional mechanical delay. The head just stays put and reads a long, continuous stream of data.
-
-Let's quantify this difference with a worked example. Suppose we have a system with the following typical HDD performance characteristics:
-
-*   Average Seek Time: 8 ms
-*   Average Rotational Latency: 4 ms
-*   Transfer Rate: 100 MB/s
-*   Page Size: 4 KB (0.004 MB)
-
-First, let's calculate the transfer time for a single 4 KB page:
-
-*Transfer Time<sub>1 page</sub> = Page Size / Transfer Rate = 0.004 MB / 100 MB/s = 0.00004 s = 0.04 ms*
-
-Now, let's calculate the total time to read 100 pages under two different scenarios.
-
-**Case A: Random I/O**
-
-The 100 pages are located at random positions on the disk. We must perform a full seek and wait for rotational latency for each and every page.
-
-The general formula is:
-
-*Time<sub>Random</sub>(N) = N × (Seek Time + Rotational Latency + Transfer Time<sub>1 page</sub>)*
-
-Plugging in our values for N=100:
-
-*Time<sub>Random</sub>(100) = 100 × (8 ms + 4 ms + 0.04 ms)*
-*Time<sub>Random</sub>(100) = 100 × (12.04 ms)*
-*Time<sub>Random</sub>(100) = 1204 ms ≈ **1.2 seconds**
-
-**Case B: Sequential I/O**
-
-The 100 pages are stored contiguously. We perform only one seek and one rotational delay for the entire block of pages.
-
-The general formula is:
-
-*Time<sub>Sequential</sub>(N) = (Seek Time + Rotational Latency) + N × (Transfer Time<sub>1 page</sub>)*
-
-Plugging in our values for N=100:
-
-*Time<sub>Sequential</sub>(100) = (8 ms + 4 ms) + 100 × (0.04 ms)*
-*Time<sub>Sequential</sub>(100) = 12 ms + 4 ms*
-*Time<sub>Sequential</sub>(100) = **16 ms**
-
-The performance difference is staggering.
+The two procedures transfer 400,000 bytes apiece. The difference is the time for 99 positionings. With `s = 12 ms` this amounts to 1,188 ms.
 
 | I/O Pattern | Calculation                               | Total Time |
 | :---------- | :---------------------------------------- | :--------- |
@@ -808,21 +697,21 @@ The performance difference is staggering.
 | Sequential  | (8ms + 4ms) + (100 × 0.04ms)              | 16 ms      |
 | **Ratio**   | **Random is ~75 times slower**            |            |
 
-Reading the same amount of data sequentially is about 75 times faster than reading it randomly. This isn't a small optimization; it's a fundamental architectural principle. Database systems are designed from the ground up to convert random access patterns into sequential ones whenever possible. This is why we have techniques like indexing, clustering, and careful data placement.
+With the assumed disk parameters, the ratio of the estimated times is about 75. It is not a property of the file. Reading from cache, issuing several requests together or changing the device changes the calculation.
 
-What about SSDs? Solid-State Drives have no moving parts. There are no spinning platters or actuator arms, so seek time and rotational latency are effectively zero. Does this mean the distinction between random and sequential I/O is irrelevant? Not entirely. While the penalty for random access is dramatically lower on an SSD, sequential access is still faster. This is due to the internal architecture of SSDs, which read data in larger blocks, and efficiencies in the operating system's I/O scheduling and device drivers. The performance gap is much smaller than on an HDD, but a well-designed algorithm that favors sequential I/O will still outperform one that doesn't, even on modern hardware.
+An SSD has no seek or rotational delay. It still takes time to submit and complete a request. Combining adjacent requests may save some of this time. Conversely, separate requests may be served concurrently. The calculation for a rotating disk predicts neither effect.
 
-### The I/O Cost Model: Counting Pages
+### Counting Page Transfers
 
-The worked example above shows that we can, in principle, calculate the time for any database operation by modeling the underlying hardware. However, this is cumbersome. The exact values for seek time, latency, and transfer rate vary between devices and change over time. A model that depends on specific hardware parameters is brittle and not very useful for comparing the fundamental efficiency of different algorithms.
+The worked example above shows that we can, in principle, calculate the time for any database operation by modeling the underlying hardware. However, this is cumbersome. The exact values for seek time, latency, and transfer rate vary between devices and change over time. A model that depends on specific hardware parameters is brittle and not useful for comparing the fundamental efficiency of different algorithms.
 
-We need a simpler, more abstract model. Given that the mechanical delays of seek and latency are the dominant factors in I/O cost on HDDs, and that even on SSDs the number of I/O requests matters, we can make a powerful simplification: **we will estimate the performance of an algorithm by counting the number of pages it transfers to or from the disk.**
+We need a simpler, more abstract model. Given that the mechanical delays of seek and latency are the dominant factors in I/O cost on HDDs, and that even on SSDs the number of I/O requests matters, we can make a simplification: **we will estimate the performance of an algorithm by counting the number of pages it transfers to or from the disk.**
 
 This is the **I/O Cost Model**. Instead of measuring time in milliseconds, we measure cost in units of "pages read" and "pages written."
 
 The model's core assumptions are:
-1.  The primary bottleneck is I/O. CPU processing time is considered negligible in comparison.
-2.  All page transfers (I/Os) have roughly the same cost.
+1. The primary bottleneck is I/O. CPU processing time is considered negligible in comparison.
+2. All page transfers (I/Os) have roughly the same cost.
 
 This model is an abstraction, and it has limitations. It doesn't inherently distinguish between the cost of a random I/O and a sequential I/O. A scan of 100 sequential pages and 100 random page reads are both counted as "100 I/Os." However, when we use the model, we are typically aware of the access pattern. We might analyze the cost of a table scan as *B* sequential I/Os, and the cost of a B-Tree index lookup as *H* random I/Os (where *B* is the number of pages in the table and *H* is the height of the tree). We know the sequential I/Os are cheaper in reality, but the model still allows us to compare the raw number of pages touched, which is an excellent proxy for performance.
 
@@ -842,7 +731,7 @@ The great strength of the I/O cost model is its simplicity and predictive power.
 > 2.  The cost of a full table scan is the number of pages in the table. The I/O cost is **200,000 I/Os**. This would be a sequential read.
 > 3.  The index approach costs **3 I/Os**. These would likely be random reads. Even so, comparing the raw counts, the index is vastly superior. The scan is 200,000 / 3 ≈ 66,667 times more expensive in terms of page accesses. This is the difference between a query that runs in milliseconds and one that takes many minutes.
 
-### Analyzing BuzzDB Operations
+### Transfer Counts for BuzzDB Operations
 
 In BuzzDB we count transfers at the `StorageManager`. One `load(page_id)` costs **one read I/O**. The `seekg` positions the stream and `read` transfers the page. Going the other way, [`flush` (lines 332-353)](#ch3-storagemanager-load-storagemanag-332-354) costs **one write I/O**.
 
@@ -852,11 +741,11 @@ A scan reads the pages in order. On a contiguous file that gives the device a ch
 
 For an insert we may need to read the target page first. If we then write it back, that's two transfers, or just one if the page was already in memory. Several inserts into the same page can share that write. Whether the data has reached stable storage is a separate question; here we're counting calls to `load` and `flush`.
 
-Once the file exists, the cost of scanning it is right there in `sm.num_pages`. The person about to load a million rows would like that number a little earlier.
+Given a file, the program can obtain the page count from `sm.num_pages`. Before creating the file we must estimate it. For a million rows the answer depends on a detail we have so far neglected: how many of the bytes on a page are available for rows?
 
 ## Key Terms
 
-### Addressing a database file
+### Pages and Offsets
 
 **Page.** A fixed-size unit of database storage in the [page-addressed file](#ch3-storagemanager-load-storagemanag-332-354). A page may hold several records, or part of a larger object in a design that supports overflow.
 
@@ -866,7 +755,7 @@ Once the file exists, the cost of scanning it is right there in `sm.num_pages`. 
 
 **Storage manager.** The component that translates page requests into file operations. [`StorageManager::extend`](#ch3-storagemanager-extend-357-379) grows the file without asking each caller to lay out a new page.
 
-### Paying for a read
+### Transfer Costs
 
 **Latency.** The delay before a requested transfer can proceed. A thousand scattered requests can pay that delay a thousand times.
 
@@ -876,41 +765,48 @@ Once the file exists, the cost of scanning it is right there in `sm.num_pages`. 
 
 ## Exercises
 
-### A file with a preamble
+### Offsets After a File Header
 
 A new format puts a 512-byte file header before zero-based 4,096-byte pages. The file is 25,088 bytes long. Byte offsets start at zero.
 
 1. Which page contains byte 8,704? Give the offset within that page and the ID of the last complete page.
 2. Find the arithmetic in [`load` and `flush`](#ch3-storagemanager-load-storagemanag-332-354) that must change together. Describe what happens to the header if only the reader changes and the writer flushes page zero.
 
-### One request or sixteen?
+### Batching Page Requests
 
 A controller charges 0.4 ms per request plus 0.01 ms per 4 KiB transferred. Requests run serially with no cache. A scan needs sixteen adjacent 4 KiB pages.
 
 1. Compare sixteen single-page requests with one request for the whole run. Separate startup and transfer time.
 2. Now the caller needs only the first and last pages. Is reading the whole run still faster? How much extra data does it move?
 
-### A slow first answer
+### Time to the First Result
 
 On startup a fresh process reads every page to rebuild an in-memory index. Its first lookup then takes only a few microseconds.
 
 1. Design two timings that separate the cost of opening the database from the cost of using the index. Where would you count page requests?
 2. Predict how each measurement should change if the file doubles but the sought key still occurs once. State one reason the number of device reads could differ from the request count.
 
+### Cumulative Problem: Finding the next record
+
+A table contains the variable-length tuples of Chapter 2. The file has 1,024-byte pages and no file header. Record 400 is known to be on page 17.
+
+1. Calculate the file offset of the page. Explain what additional information would let us find the record without decoding its predecessors.
+2. Compare the number of page reads for this lookup in a freshly constructed v014 manager on a 200-page file and in a manager that reads only the requested page. Count construction in both cases.
+
 ## Recommended Papers
 
-### Buying memory or buying reads
+### The Cost of Retaining a Page
 
 [The 5 Minute Rule for Trading Memory for Disc Accesses and the 10 Byte Rule for Trading Memory for CPU Time](https://pages.cs.wisc.edu/~yxy/cs764-f20/papers/5-minute-rule.pdf)
 
 Jim Gray and Franco Putzolu. *SIGMOD*, 1987.
 
-Apply the paper's break-even argument to a page read once per minute and a page read once per week. Which quantities would you need to price again today?
+Retaining a page in memory for an hour costs the same whether it is consulted once or sixty times. The saving in disk accesses need not be the same. The break-even interval depends on the prices of memory and disk service at the time of the calculation.
 
-### What lies below a page request
+### Disk Arrays and Logical Requests
 
 [A Case for Redundant Arrays of Inexpensive Disks (RAID)](https://doi.org/10.1145/50202.50214)
 
 David A. Patterson, Garth Gibson, and Randy H. Katz. *SIGMOD*, 1988.
 
-Track one small logical write through a parity-protected array. Which extra device operations are invisible to the storage manager?
+A change to one logical block can require a change to a parity block as well. If the old contents are unavailable in memory, a small write can also require reads. Counting calls to `flush` alone cannot give the number of device operations.

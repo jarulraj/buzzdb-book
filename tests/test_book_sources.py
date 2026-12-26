@@ -15,6 +15,30 @@ import build
 
 
 class BookSources(unittest.TestCase):
+    def test_glossary_keeps_each_definition_and_qualifies_its_links(self):
+        docs = export_book.load_chapters([18, 20], export_book.load_toc(export_book.GLOBAL_TOC_PATH))
+        web = export_book.glossary(docs, web=True)
+        pdf = export_book.glossary(docs)
+        name = "Log sequence number (LSN)"
+        self.assertEqual(len(web["L"][name]), 2)
+        for doc, text in zip(docs, web["L"][name], strict=True):
+            self.assertIn(f"chapters/{doc.toc.chapter_id}/index.html#term-log-sequence-number-lsn", text)
+        self.assertIn("#term-log-sequence-number-lsn", pdf["L"]["LSN"][0])
+        self.assertIn("#ch18-struct-logrecord", pdf["L"][name][0])
+        self.assertIn("#section-20-term-log-sequence-number-lsn", pdf["L"][name][1])
+        self.assertIn("#section-20-fuzzy-vs-quiescent-checkpoints", pdf["F"]["Fuzzy checkpoint"][0])
+        self.assertNotIn("Dirty page", pdf["D"])  # The cross-reference requires Chapters 5 and 19 too.
+
+    def test_appendix_links_to_the_explanations_and_the_source(self):
+        toc = export_book.load_toc(export_book.GLOBAL_TOC_PATH)
+        docs = export_book.load_chapters([item.number for item in toc], toc)
+        terms = export_book.glossary(docs, web=True)
+        dirty = " ".join(terms["D"]["Dirty page"])
+        self.assertIn("#term-dirty-page", dirty)
+        self.assertIn("#ch18-buffermanager-forcelogbeforepage", dirty)
+        self.assertIn("#phase-2-redo-from-the-oldest-dirty-page", dirty)
+        self.assertIn("#term-two-queues-2q", terms["0-9"]["2Q"][0])
+
     def test_pdf_links_distinguish_sections_listings_and_papers(self):
         toc = export_book.load_toc(export_book.GLOBAL_TOC_PATH)
         chapters = export_book.load_chapters([1, 2], toc)
@@ -39,11 +63,13 @@ class BookSources(unittest.TestCase):
             "## Setup\n\nSee [this section](#setup) and [main](../chapter01/chapter.md#ch1-main-43-57)."
         )
         volume, chunks = export_book.build_tokensmith_markdown(chapters, "Test", "Book")
+        self.assertIn(export_book.prologue_text(), volume.split("## Contents", 1)[0])
         self.assertIn('id="section-2-setup"', volume)
         self.assertIn("](#section-2-setup)", volume)
         self.assertIn("[main](#ch1-main-43-57)", volume)
         self.assertEqual(chunks[-1].section, "2.1 Setup")
         excerpt, _ = export_book.build_tokensmith_markdown(chapters[1:], "Test", "Book")
+        self.assertNotIn("## Prologue", excerpt)
         self.assertIn("and main.", excerpt)
         self.assertNotIn("chapter01/chapter.md", excerpt)
 
@@ -57,11 +83,73 @@ class BookSources(unittest.TestCase):
             self.assertEqual(doc.path, page.source_path)
             self.assertEqual(doc.path.parent.parent, ROOT / "chapters")
             self.assertEqual(doc.toc.title, page.title)
+            prefix = f"ch{doc.toc.number}"
+            [(anchor, (sid, _, *options))] = [
+                (key, spec) for key, spec in chapter_reader.SIMULATORS.items()
+                if key.startswith(prefix + "-")
+            ]
+            for tool_id in {spec[0] for spec in chapter_reader.SIMULATORS.values()}:
+                self.assertEqual(page.body_html.count(f'id="{tool_id}"'), int(tool_id == sid))
+            self.assertLess(page.body_html.index(f'id="{sid}"'), page.body_html.index(f'id="{anchor}"'))
+            self.assertIn(f'href="#{sid}" class="explorer-link"', page.body_html)
+            self.assertIn(f'href="#{sid}"', build.render_chapter(page))
+            self.assertNotIn("ORACLE_DATA", page.body_html)
+            if options:
+                group, chapter = options
+                self.assertEqual(chapter, prefix)
+                self.assertIn(f'data-chapter="{chapter}"', page.body_html)
+                self.assertIn(f'src="../../static/{group}.js"', page.body_html)
 
-            intro = doc.path.read_text().split("\n## ", 1)[0].split("\n", 1)[1].strip()
-            self.assertTrue(intro)
-            self.assertIn(build.inline_md(intro, page.source_commit), page.body_html.split("<section", 1)[0])
+            intro = page.body_html.split("<section", 1)[0]
+            self.assertIn(build.inline_md(doc.blocks[0].text, page.source_commit), intro)
+            self.assertIn("<h4>What changed in BuzzDB?</h4>", intro)
+            self.assertRegex(intro, r'href="#[a-z0-9-]+"')
             self.assertEqual(page.toc[0].number, f"{doc.toc.number}.1")
+
+    def test_in_place_checks_and_cumulative_problems(self):
+        toc = export_book.load_toc(export_book.GLOBAL_TOC_PATH)
+        for doc in export_book.load_chapters([item.number for item in toc], toc):
+            with self.subTest(chapter=doc.toc.number):
+                sections = set()
+                checks = 0
+                problems = []
+                section = None
+                for block in doc.blocks:
+                    if block.kind == "heading" and block.level == 2:
+                        section = block.text
+                    if block.kind == "heading" and block.text.startswith("Cumulative Problem:"):
+                        problems.append(section)
+                    if block.kind != "quote":
+                        continue
+                    check = export_book.parse_quick_check(block.text)
+                    if not check:
+                        continue
+                    checks += 1
+                    self.assertNotIn(section, (None, "Key Terms", "Exercises", "Recommended Papers"))
+                    sections.add(section)
+                    statement, verdict, reason = check
+                    rendered = build.render_blockquote(block.lines)
+                    self.assertIn(f'data-answer="{verdict.lower()}"', rendered)
+                    self.assertIn(build.inline_md(statement), rendered)
+                    self.assertIn(f"<strong>{verdict}.</strong> {build.inline_md(reason)}", rendered)
+                self.assertEqual(checks, 2)
+                self.assertEqual(len(sections), 2)
+                self.assertEqual(problems, ["Exercises"])
+
+    def test_missing_verdict_is_an_editorial_error(self):
+        with self.assertRaisesRegex(ValueError, "Incomplete true/false"):
+            build.render_blockquote(["#### True or false?", "", "A claim."])
+
+    def test_evolution_links_work_in_a_volume_and_a_single_chapter(self):
+        toc = export_book.load_toc(export_book.GLOBAL_TOC_PATH)
+        chapter, = export_book.load_chapters([5], toc)
+        for included in ({3, 5}, {5}):
+            intro = next(block for block in export_book.single_volume_blocks(chapter, included)
+                         if block.kind == "quote")
+            self.assertEqual(intro.text, "\n".join(intro.lines))
+            self.assertNotIn("../chapter", intro.text)
+            self.assertIn("](#ch5-buffermanager-getpage-", intro.text)
+            self.assertEqual("](#ch3-storagemanager-" in intro.text, 3 in included)
 
 
 class PageVersions(unittest.TestCase):
