@@ -8,7 +8,7 @@
 
 This book is concerned with the design and implementation of relational database systems. We shall study the subject by constructing one, called [BuzzDB](https://github.com/jarulraj/buzzdb), in C++.
 
-<a href="https://jarulraj.github.io/buzzdb-book/"><img src="https://img.shields.io/badge/Read%20Online-08766b?style=for-the-badge" width="156" alt="Read Online"></a>
+<a href="https://jarulraj.github.io/buzzdb-book/"><img src="https://img.shields.io/badge/Read%20Online-000000?style=for-the-badge" width="156" alt="Read Online"></a>
 
 [PDF](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.pdf) · [TokenSmith Markdown](https://jarulraj.github.io/buzzdb-book/downloads/buzzdb-book.tokensmith.md)
 

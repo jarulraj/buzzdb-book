@@ -230,12 +230,13 @@ document.addEventListener("click", event => {
 
 const swatches = $$("#colors button");
 function setAccent(color) {
+  if (!swatches.some(button => button.dataset.accent === color)) color = "black";
   document.documentElement.dataset.accent = color;
   for (const button of swatches) {
     button.setAttribute("aria-pressed", String(button.dataset.accent === color));
   }
 }
-setAccent(document.documentElement.dataset.accent || "teal");
+setAccent(document.documentElement.dataset.accent);
 for (const button of swatches) {
   button.onclick = () => {
     setAccent(button.dataset.accent);
@@ -248,7 +249,7 @@ for (const button of swatches) {
 }
 window.addEventListener("pageshow", event => {
   if (event.persisted) {
-    try { setAccent(localStorage.getItem("buzzdb.accent") || "teal"); } catch {}
+    try { setAccent(localStorage.getItem("buzzdb.accent")); } catch {}
   }
 });
 

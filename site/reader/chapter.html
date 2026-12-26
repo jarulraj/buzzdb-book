@@ -7,7 +7,8 @@
 <meta name="author" content="$author">
 <script>
   try {
-    document.documentElement.dataset.accent = localStorage.getItem("buzzdb.accent") || "teal";
+    const accent = localStorage.getItem("buzzdb.accent");
+    if (accent) document.documentElement.dataset.accent = accent;
   } catch { /* Storage can be disabled for local files. */ }
 </script>
 <link rel="stylesheet" href="${root}static/reader.css">
@@ -33,6 +34,7 @@ $icons
     </div>
     <button id="palette" title="Accent color" aria-label="Accent color" aria-expanded="false" aria-controls="colors">@icon(Palette)</button>
     <div id="colors" class="reader-options" role="group" aria-label="Accent colors" hidden>
+      <button data-accent="black" title="Black" aria-label="Black">@icon(Check)</button>
       <button data-accent="teal" title="Teal" aria-label="Teal">@icon(Check)</button>
       <button data-accent="blue" title="Blue" aria-label="Blue">@icon(Check)</button>
       <button data-accent="plum" title="Plum" aria-label="Plum">@icon(Check)</button>

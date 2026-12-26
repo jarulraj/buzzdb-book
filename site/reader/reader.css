@@ -17,7 +17,8 @@
   --serif: Georgia, "Times New Roman", serif;
   --mono: "SFMono-Regular", Menlo, Consolas, monospace;
 }
-:root, [data-accent="teal"] { --accent: #086d66; }
+:root, [data-accent="black"] { --accent: #000; }
+[data-accent="teal"] { --accent: #086d66; }
 [data-accent="blue"] { --accent: #185ba2; }
 [data-accent="plum"] { --accent: #803971; }
 [data-accent="rust"] { --accent: #a44019; }
@@ -71,6 +72,7 @@ button:focus-visible, a:focus-visible, pre:focus-visible { outline: 2px solid va
 #palette { margin-left: -12px; color: var(--accent); }
 #palette .icon { width: 21px; height: 21px; }
 #colors { gap: 7px; padding: 10px; }
+.actions:not(:has(#section-nav)) #colors { left: auto; right: 0; }
 #colors button { width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: white; }
 #colors button:hover, #colors button[aria-pressed="true"] { outline: 1px solid var(--accent); outline-offset: 2px; }
 #colors button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
