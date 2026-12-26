@@ -40,7 +40,7 @@ A **database management system** (DBMS) is software that manages a collection of
 
 ### The Sales File
 
-We shall use a small C++ program called BuzzDB to examine which parts of the work can be taken out of the application. The first three versions all produce the same report. None of them yet does anything about the two clerks.
+The first three versions of BuzzDB all produce the same report. None of them yet does anything about the two clerks.
 
 Here are the seven sales before either clerk made a correction. In the first program they appear as arguments to `insert`. We use whole numbers for amounts and assume throughout that the sums fit in an `int`.
 

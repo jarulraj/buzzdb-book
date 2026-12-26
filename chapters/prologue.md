@@ -10,4 +10,4 @@ It is convenient to let the programmer specify what information is wanted and le
 
 We shall study the organization of files and indexes and the construction of programs for answering queries. We shall also have to say what constitutes a correct result when several programs use the database at once, and which changes must survive a failure of the computer.
 
-For this purpose we shall examine successive versions of BuzzDB, a small database system written in C++. An advantage of having the earlier versions at hand is that we can often find out what a proposed improvement accomplishes by running the program both with and without it.
+We begin with a simple C++ program and gradually turn it into a database system called BuzzDB. At each step we look at a problem with the current version and see how the next version solves it.
