@@ -15,6 +15,44 @@ import build
 
 
 class BookSources(unittest.TestCase):
+    def test_contents_byline_and_prologue_art(self):
+        toc = json.loads(build.GLOBAL_TOC.read_text())
+        contents = build.render_index(toc, {})
+        prologue = build.render_prologue(build.book_entries(toc["parts"]))
+        self.assertIn(f'<a href="{toc["author_url"]}" rel="author">{toc["author"]}</a><br>'
+                      f'{toc["affiliation"]}', contents)
+        self.assertNotIn('rel="author"', prologue)
+        self.assertNotIn('src="static/illustrations/', contents)
+        self.assertIn('src="static/illustrations/contents.webp"', prologue)
+        self.assertTrue((chapter_reader.ASSETS / "illustrations/contents.webp").is_file())
+
+    def test_reader_theme_and_illustrations(self):
+        toc = json.loads(build.GLOBAL_TOC.read_text())
+        chapters = build.load_chapters(toc)
+        press = chapter_reader.ASSETS / "press"
+        styles = (press / "reader.css").read_text()
+        for chapter in chapters.values():
+            with self.subTest(chapter=chapter.slug):
+                page = build.render_chapter(chapter, toc)
+                self.assertIn('<html lang="en" data-accent="rust">', page)
+                self.assertIn('<button data-accent="rust" title="Rust"', page)
+                self.assertIn('href="../../static/press/reader.css"', page)
+                initial = chapter.source_path.read_text().split("\n\n", 1)[1][0]
+                self.assertIn(f'data-initial="{initial}"><p>{initial}', page)
+                asset = f"initial-{initial.lower()}.svg"
+                self.assertTrue((press / asset).is_file())
+                self.assertIn(f'url({asset})', styles)
+                figures = page.count('<figure class="diagram">')
+                self.assertGreater(figures, 0)
+                self.assertEqual(page.count('<svg class="book-diagram" role="img"'), figures)
+                self.assertEqual(page.count('aria-label="Enlarge diagram"'), figures)
+                self.assertEqual(page.count("<figcaption><p><strong>"), figures)
+                self.assertEqual(page.count('id="active-cell"'), 1)
+        sales = chapters["chapter-01-what-a-dbms-does"].body_html
+        self.assertIn('data-example="sales" data-step="6"', sales)
+        self.assertIn("url(#active-cell)", sales)
+        self.assertIn("var(--result-fill)", sales)
+
     def test_glossary_keeps_each_definition_and_qualifies_its_links(self):
         docs = export_book.load_chapters([18, 20], export_book.load_toc(export_book.GLOBAL_TOC_PATH))
         web = export_book.glossary(docs, web=True)

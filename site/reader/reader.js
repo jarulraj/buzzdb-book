@@ -203,10 +203,11 @@ for (const heading of $$(".chapter-section > :is(h3,h4)")) {
   while (box.nextElementSibling?.matches("ol,p,ul")) box.append(box.nextElementSibling);
 }
 
+const baseSize = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--size"));
 function setSize(step) {
-  const size = 19 + 2 * step;
+  const size = baseSize + 2 * step;
   document.documentElement.style.setProperty("--size", size + "px");
-  $("#reset").textContent = Math.round(size / 19 * 100) + "%";
+  $("#reset").textContent = Math.round(size / baseSize * 100) + "%";
   $("#smaller").disabled = step <= -1;
   $("#larger").disabled = step >= 2;
   $("#smaller").onclick = () => setSize(step - 1);
@@ -229,8 +230,9 @@ document.addEventListener("click", event => {
 });
 
 const swatches = $$("#colors button");
+const defaultAccent = swatches[0].dataset.accent;
 function setAccent(color) {
-  if (!swatches.some(button => button.dataset.accent === color)) color = "black";
+  if (!swatches.some(button => button.dataset.accent === color)) color = defaultAccent;
   document.documentElement.dataset.accent = color;
   for (const button of swatches) {
     button.setAttribute("aria-pressed", String(button.dataset.accent === color));
@@ -322,9 +324,10 @@ document.addEventListener("keydown", event => {
 const viewer = $("#diagram-view");
 for (const button of $$(".diagram > button")) {
   button.onclick = () => {
-    const image = button.querySelector("img").cloneNode();
-    image.width = Math.max(720, image.width * 1.35);
-    viewer.querySelector("img")?.remove();
+    const image = button.querySelector("img, svg").cloneNode(true);
+    const width = Number(image.getAttribute("width"));
+    image.setAttribute("width", Math.max(720, Math.round(width * 1.35)));
+    viewer.querySelector(":scope > :is(img, svg)")?.remove();
     viewer.append(image);
     viewer.showModal();
     viewer.scrollTo(0, 0);

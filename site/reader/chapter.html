@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-accent="rust">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,6 +12,7 @@
   } catch { /* Storage can be disabled for local files. */ }
 </script>
 <link rel="stylesheet" href="${root}static/reader.css">
+<link rel="stylesheet" href="${root}static/press/reader.css">
 <script defer src="${root}static/reader.js"></script>
 </head>
 <body id="top">
@@ -34,11 +35,11 @@ $icons
     </div>
     <button id="palette" title="Accent color" aria-label="Accent color" aria-expanded="false" aria-controls="colors">@icon(Palette)</button>
     <div id="colors" class="reader-options" role="group" aria-label="Accent colors" hidden>
+      <button data-accent="rust" title="Rust" aria-label="Rust">@icon(Check)</button>
       <button data-accent="black" title="Black" aria-label="Black">@icon(Check)</button>
       <button data-accent="teal" title="Teal" aria-label="Teal">@icon(Check)</button>
       <button data-accent="blue" title="Blue" aria-label="Blue">@icon(Check)</button>
       <button data-accent="plum" title="Plum" aria-label="Plum">@icon(Check)</button>
-      <button data-accent="rust" title="Rust" aria-label="Rust">@icon(Check)</button>
       <button data-accent="graphite" title="Graphite" aria-label="Graphite">@icon(Check)</button>
     </div>
     $actions
@@ -62,7 +63,7 @@ $icons
   <article>
     <header class="chapter-title">
       <div>$kicker<h1>$title</h1></div>
-      <img src="${root}static/illustrations/$art_key.webp" alt="$art_alt" width="768" height="512">
+      $illustration
     </header>
     $body
     <footer>

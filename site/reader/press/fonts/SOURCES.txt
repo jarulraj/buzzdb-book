@@ -1,0 +1,11 @@
+Alegreya, Alegreya SC, Alegreya Sans and Inconsolata
+Latin WOFF2 files from Fontsource 6.0.1, with SIL OFL 1.1 notices alongside.
+https://fontsource.org/fonts/alegreya
+https://fontsource.org/fonts/alegreya-sc
+https://fontsource.org/fonts/alegreya-sans
+https://fontsource.org/fonts/inconsolata
+
+The decorative initials in ../initial-*.svg are typeset in Goudy Initialen 1.1.
+Copyright (c) Typographer Mediengestaltung, 2000. All rights reserved.
+https://www.1001fonts.com/goudy-initialen-font.html
+https://www.1001fonts.com/licenses/ffc.html

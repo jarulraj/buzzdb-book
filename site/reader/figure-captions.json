@@ -1,0 +1,280 @@
+{
+  "1": {
+    "scheme route": ["One set of rules.", "The three programs ask the same DBMS to check and update the sales records."],
+    "lab sales 6": ["Six sales, three sums.", "The last sale adds 12 to the 80 already recorded for product 101. The index still has three entries."]
+  },
+  "2": {
+    "lab tuples 2": ["Two pointers.", "A and B take up 122 bytes of payload between them."],
+    "lab tuples 4": ["After removing A.", "B moves to index 0 and C takes index 1."],
+    "scheme route": ["A name on disk.", "Follow the student’s name from the string field to the text in page.dat."],
+    "lab encode 2": ["The cost of encoding.", "The same 18 bytes of payload occupy 42 bytes in one format and 90 in the other."]
+  },
+  "3": {
+    "scheme route": {
+      "CPU cache | Main memory | SSD or disk | Tape\nCache line | Working pages | Database file | Archive": ["Storage hierarchy.", "The processor uses cache lines while the database moves pages between memory and storage."],
+      "BuzzDB | StorageManager | buzzdb.dat\nsm | load and flush | 1024-byte pages": ["Page I/O.", "The storage manager loads and flushes 1,024-byte pages."]
+    },
+    "layout page": ["A page with room to grow.", "Both the directory and the records draw on the free space in the middle."],
+    "storage offset 2": ["One aligned read.", "Multiplying page number 3 by 1,024 gives the first byte, 3,072."],
+    "storage crossing 2": ["Two bytes, two pages.", "The last byte of page 3 sits just before the first byte of page 4."],
+    "storage disk 3": ["A single disk run.", "Reading consecutive pages lets the disk pay for the seek and rotation once."]
+  },
+  "4": {
+    "layout vector": {
+      "Index 0 | Index 1 | Index 2 | Index 3 | Index 4\nT0 | T1 | T2 | T3 | T4\nUnchanged | Delete | Move left | Move left | Move left": ["Deleting T1.", "Three tuples follow the gap at index 1."],
+      "Index 0 | Index 1 | Index 2 | Index 3\nT0 | T2 | T3 | T4\nUnchanged | From index 2 | From index 3 | From index 4": ["After the shift.", "T2 now occupies the index that used to identify T1."]
+    },
+    "layout page": ["Two growing regions.", "The slot directory and record data grow toward each other."],
+    "slotted reuse 2": ["Directory overhead.", "Reserving 100 slots uses 600 bytes before the first tuple arrives."],
+    "slotted worked 0": ["Ten empty slots.", "The smaller directory leaves 964 bytes for tuples."],
+    "slotted worked 1": ["First insertion.", "T1 starts just past the directory at byte 60."],
+    "slotted worked 2": ["Second insertion.", "T2 starts 38 bytes after T1, at byte 98."],
+    "slotted worked 3": ["A hole in the page.", "Deleting T1 frees its bytes while T2 stays in place."],
+    "slotted worked 4": ["Reusing a slot.", "T3 fits in the old space at byte 60, leaving the tail untouched."],
+    "layout record": ["Finding the name.", "The offset in the first four bytes points to CompSci at byte 12."],
+    "layout file": ["Finding a page.", "A fixed page size turns a page number into a byte offset by multiplication."]
+  },
+  "5": {
+    "scheme route": {
+      "Processor | Main memory | Storage\nPage request | 1 to 10 ns | 10,000 to 1,000,000 ns": ["Access time.", "A storage request can take thousands of times as long as a memory access."],
+      "BuzzDB v014 | StorageManager | File\nRequests a page | Holds all pages | Read at startup": ["Loading at startup.", "In v014 the storage manager keeps the entire file in memory."],
+      "BuzzDB v015 | BufferManager | StorageManager | File\nRequests a page | Tests residence | Loads on a miss | Page bytes": ["Loading on demand.", "In v015 the buffer manager checks for a resident copy before requesting a read."]
+    },
+    "buffer map 3": ["A cache hit.", "Reading page 50 again changes its position in the list without adding a disk read."],
+    "buffer reference 7": ["Changing the victim.", "Reusing page 0 makes page 1 the least recently used when page 5 arrives."],
+    "buffer pins 7": ["Two pinned frames.", "Page 2 must wait until the caller releases a frame. Evicting dirty page 1 adds a write."],
+    "buffer scan 10": ["A scan with four frames.", "Each new page after the fourth displaces an earlier one."]
+  },
+  "6": {
+    "replacement sequential 5": ["A full cache.", "At step 5, P5 takes the frame occupied by P1."],
+    "replacement arrivals 7": {
+      "Step | Page | LRU (MRU first) | Result\n1 | 1 | [1] | Miss\n2 | 2 | [2 1] | Miss\n3 | 3 | [3 2 1] | Miss\n4 | 1 | [1 3 2] | Hit\n5 | 4 | [4 1 3 2] | Miss\n6 | 2 | [2 4 1 3] | Hit\n7 | 5 | [5 2 4 1] | Miss, out 3\n8 | 6 | [6 5 2 4] | Miss, out 1": ["Least recently used.", "The hits on pages 1 and 2 leave page 3 at the back of the list."],
+      "Step | Page | FIFO (oldest first) | Result\n1 | 1 | [1] | Miss\n2 | 2 | [1 2] | Miss\n3 | 3 | [1 2 3] | Miss\n4 | 1 | [1 2 3] | Hit\n5 | 4 | [1 2 3 4] | Miss\n6 | 2 | [1 2 3 4] | Hit\n7 | 5 | [2 3 4 5] | Miss, out 1\n8 | 6 | [3 4 5 6] | Miss, out 2": ["First in, first out.", "Page 1 still leaves first because a hit preserves arrival order."]
+    },
+    "replacement clock 6": ["The clock hand.", "Frame F2 has a clear reference bit, so the next replacement can use it."],
+    "replacement scan 11": ["Making room.", "At step 11 all five pages are hot. Admitting page 6 displaces page 1."],
+    "replacement promotion 8": ["A second reference.", "B and A move to the hot queue while C stays cold and leaves first."],
+    "replacement scan 10": ["Before the scan.", "A second pass over pages 1 through 5 moves them into the hot queue."],
+    "replacement scan 12": ["During the scan.", "At step 12 LRU evicts page 2 while 2Q evicts the newly admitted page 6."],
+    "replacement scan 22": ["After the scan.", "Page 2 is still in the hot queue when the workload returns to it."]
+  },
+  "7": {
+    "access heap 2": ["Halfway through the heap.", "The first two pages contain three matches. A question mark denotes an unread slot."],
+    "access heap 4": ["A complete scan.", "The last two pages add no matches for keys 101 through 103."],
+    "access totals 3": ["Two ways to store sales.", "Category 10 has two amounts that add up to 200."],
+    "access leaves 3": ["One range, two layouts.", "The three keys share one ordered page but point into two heap pages."],
+    "access cost 3": ["Counting reads.", "The clustered path needs two index pages and just one data page."]
+  },
+  "8": {
+    "scheme route": ["From key to slot.", "Dividing 3,017 by 1,000 leaves a remainder of 17."],
+    "hash linear 4": ["Linear probing.", "Key 28 passes three occupied slots before reaching slot 7."],
+    "hash quadratic 4": ["Quadratic probing.", "From home slot 4 the next two probes visit slots 5 and 8."],
+    "hash tombstone 6": ["A tombstone.", "The mark in slot 3 tells a search for 16 to keep going."],
+    "hash mismatch 4": ["Inconsistent probes.", "Insertion reaches slot 9, but lookup stops at the empty slot 7."],
+    "scheme directory": ["A shared bucket.", "Directory entries 10 and 11 both point to C."],
+    "scheme split": ["One split at a time.", "Buckets 0 and 4 use the new modulus while buckets 1 through 3 still use the old one."]
+  },
+  "9": {
+    "bplus lookup 17": ["Looking up 60.", "Follow the branch below 100, then the branch starting at 50."],
+    "bplus copy 3": ["A full leaf.", "The three keys fill the available slots."],
+    "bplus": {
+      "Overflowing leaf: [10, 20, 25, 30]": ["Leaf overflow.", "Inserting 25 between 20 and 30 creates a fourth entry."],
+      "Internal: [20, 40, 50, 60]\nChildren: [C0] [C1] [C2] [C3] [C4]": ["Internal overflow.", "Four separators divide five child pointers into ranges."],
+      "Root: [24, 35]\nLeaves: [19, 22] -> [28] -> [35, 40]": ["An underfull leaf.", "The middle leaf holds just 28, beside the leaf containing 19 and 22."],
+      "Root: [35]\nLeaves: [19, 22, 28] -> [35, 40]": ["After the merge.", "The combined leaf holds three keys, so the root needs just the separator 35."]
+    },
+    "bplus copy 4": ["Copying a separator.", "The new root stores 25 and the right leaf keeps its copy."],
+    "bplus promotion 10": ["Promoting a separator.", "Key 50 moves into the root and separates the two internal nodes."],
+    "bplus growth 3": ["A one-node tree.", "The first three keys fit in a single leaf."],
+    "bplus growth 4": ["A new root.", "Inserting 4 splits the leaf and copies 3 into the root."],
+    "bplus growth 5": ["Room in the leaf.", "Key 5 fits to the right of 4."],
+    "bplus growth 6": ["A third leaf.", "Inserting 6 adds the separator 5 to the root."],
+    "bplus growth 7": ["The rightmost leaf.", "Key 7 fills the last slot alongside 5 and 6."],
+    "bplus growth 8": ["A full root.", "The split at 7 leaves four children under three separators."],
+    "bplus growth 9": ["Another insertion.", "Key 9 fits in the last leaf without changing the root."],
+    "bplus growth 10": ["An extra level.", "Inserting 10 splits both a leaf and its parent. The new root holds 7."]
+  },
+  "10": {
+    "special window 0": ["Spatial groups.", "The root separates five leaves into two branches, A1 and B1."],
+    "special window 4": ["A window query.", "Searching leaves L1 and L2 under A1 finds points c and e."],
+    "special trie 1": ["One compressed edge.", "A single edge spells the entire word team."],
+    "special trie 2": ["A shared prefix.", "Both words start with te, then branch into am and st."],
+    "special trie 3": ["A word inside a path.", "The node for tea ends one word and leads to the final m in team."],
+    "scheme layers": ["A shortcut.", "The search jumps from A to E before continuing through F to G."],
+    "special learned 6": ["Checking a prediction.", "The search starts five positions below 153 and finds key 4281 at 153."],
+    "special endpoint 6": ["The last position.", "Stopping before position 158 misses key 4286 at the end of the leaf."]
+  },
+  "11": {
+    "scheme route": {
+      "Scan | Select | Sum\nProduce tuples | col1 = 42 | Add col2": ["From rows to a sum.", "Only tuples with 42 in the first column contribute to the total."],
+      "ScanOperator | Client\nStorage order | getOutput()": ["A scan’s output.", "The client receives tuples in the order the scan encounters them."]
+    },
+    "scheme tree": ["Reading a plan.", "Start at the scan, apply the GPA test, then keep the student’s name and major."],
+    "lab cursor 5": ["Moving the cursor.", "Empty slots separate A from B and C from D. Each successful call returns one tuple."]
+  },
+  "12": {
+    "scheme route": {
+      "Disk pages | ScanOperator | Application\nbooks.db | Occupied slots | All tuples": ["Before filtering.", "The scan returns a tuple for every occupied slot."],
+      "Field 0 | Comparison | Result\n15 in the tuple | Greater than 10 | True": ["One comparison.", "The first field holds 15, so the tuple passes the test."]
+    },
+    "scheme tree": {
+      "-: SelectOperator.next()\n0: Request an input tuple\n0: End: return false | 0: Apply predicate\n1: False: request another | 1: True: return tuple": ["Searching for the next match.", "A failed test sends the operator back for another input tuple."],
+      "-: Client\n0: Select field 0 > 2\n0: Scan": ["Selection above a scan.", "The client sees only tuples whose first field exceeds 2."],
+      "-: AND\n0: key > 2 | 0: key < 7": ["Two strict bounds.", "A key must pass both comparisons. The endpoints 2 and 7 are excluded."],
+      "-: OR\n0: AND | 0: major = Music\n0: credits > 90 | 0: GPA > 3.7": ["An alternative path.", "A Music major satisfies the outer OR regardless of credits or GPA."],
+      "-: Select course and major | -: Join\n0: Join | 1: Select major | 1: Select course\n0: Students | 0: Enrollments | 1: Students | 2: Enrollments": ["Moving filters down.", "Testing each input separately reduces the rows that reach the join."]
+    },
+    "lab predicate 5": ["Short-circuit evaluation.", "Key 1 fails the first test, so the second comparison can be skipped."]
+  },
+  "13": {
+    "lab salary 1": ["The first group.", "One Engineering salary starts both the sum and the count."],
+    "lab salary 2": ["A second department.", "Sales gets its own running total alongside Engineering."],
+    "lab salary 3": ["An existing group.", "The second Engineering salary raises the sum to 200,000 and the count to two."],
+    "lab salary 5": ["Final averages.", "Divide each department’s sum by its own count, three for Engineering and two for Sales."],
+    "scheme route": {
+      "Scan employees | Select | Project\nOne row | Salary > 100000 | Name": ["Pipelined output.", "A qualifying employee’s name can reach the client as soon as the row passes the test."],
+      "Scan employees | Build groups | Return averages\nOne row | All input required | One per department": ["Waiting for the last row.", "Another salary could still change any department’s average."],
+      "Scan sales | Select | Hash aggregate | Client\nInput rows | 2 < product < 7 | Sum by product | Read groups": ["Grouping selected sales.", "The filter decides which products reach the hash table."]
+    }
+  },
+  "14": {
+    "scheme tree": {
+      "-: Group field 0, sum field 1\n0: Select 2 < field 0 < 7\n0: Scan": ["Two field roles.", "Field 0 controls selection and grouping. Field 1 supplies the values to add."],
+      "-: Group by attr1, sum attr1\n0: Select 2 < attr1 < 6\n0: ProductSales": ["One field, two uses.", "In this plan attr1 supplies both the group key and the quantity to sum."],
+      "-: rootOp\n0: Scan students": ["Starting a plan.", "The scan is the only operator, so rootOp points directly to it."],
+      "-: rootOp\n0: Select 3.5 < GPA < 4.0\n0: Scan students": ["Adding a filter.", "The new root asks the scan for students and checks each GPA."],
+      "-: rootOp\n0: Sum credits\n0: Select 3.5 < GPA < 4.0\n0: Scan students": ["Adding an aggregate.", "The final root sums the credits from the students who passed the filter."]
+    },
+    "lab plan 3": ["From query to operators.", "Read the stages in execution order, from the scan through selection to grouping."]
+  },
+  "15": {
+    "scheme star": ["A star schema.", "Product, store and date keys connect each sale to its dimensions."],
+    "columns layout 2": ["Four sales in two layouts.", "Follow the fields of sale 2 as they move into separate columns."],
+    "columns pages 3": ["Counting page reads.", "A narrow filter column fits 1,024 integers on each page."],
+    "columns delta 4": ["Delta encoding.", "Start with the first timestamp and add 2, 1 and 4 seconds in turn."],
+    "columns bits 2": ["Packing two values.", "The high four bits hold 9 and the low four hold 5."],
+    "columns lanes 3": ["Four parallel comparisons.", "Three lanes pass both tests, leaving readings 20, 30 and 40."],
+    "columns lanes 4": ["The remaining readings.", "Including 50 raises the equal-weight average from 30 to 35."]
+  },
+  "16": {
+    "lab booking 4": ["An incomplete booking.", "Seat 1A shows a customer, yet there is no matching open hold."],
+    "scheme route": ["Deleting selected users.", "The predicate decides which rows the delete operator receives."],
+    "lab transfer 1": ["Half a transfer.", "Savings has fallen by 100 while checking still has its original balance."],
+    "lab transfer 3": ["Restoring the balances.", "Reversing the debit returns the combined total to 1,500."],
+    "scheme tree": ["Two outcomes.", "A running transaction can commit its changes or abort."]
+  },
+  "17": {
+    "lab shadow 2": ["The old mapping.", "Page 9 already contains new data, but a restart still finds page 7."],
+    "lab shadow 3": ["An interrupted root update.", "Both pages exist, yet an empty root file leaves no valid starting point."],
+    "lab shadow 4": ["The new mapping.", "After the switch, a restart follows the root to the table that selects page 9."]
+  },
+  "18": {
+    "scheme route": ["An update record.", "The location identifies the tuple. The two images describe what changed."],
+    "lab wal 1": ["A page must wait.", "The page includes update 95 while the durable log ends at 80."],
+    "lab wal 2": ["The log catches up.", "Once the log reaches 95, the page can safely go to disk."]
+  },
+  "19": {
+    "lab redo 4": ["Replaying an update.", "The page on disk is at 90, so it still needs the update at 120."],
+    "lab undo 2": ["Walking backward.", "After undoing 180 and 150, the next record to examine is 120."],
+    "lab analysis 6": ["Rebuilding recovery tables.", "T4 has reached 4F. Each dirty page keeps its earliest relevant log record."]
+  },
+  "20": {
+    "scheme route": {
+      "Beginning of log | Analysis | Crash\nFirst retained record | All later records | Reconstructed state": ["Analysis from the beginning.", "Recovery examines every retained record up to the crash."],
+      "buzzdb.master | BEGIN_CHECKPOINT | END_CHECKPOINT\nByte 81920 | LSN 150 | LSN 170: ATT and DPT": ["Locating a checkpoint.", "The master points to the beginning. The end record holds the two tables."]
+    },
+    "lab checkpoint 3": ["Two starting points.", "Analysis begins at 150, but the earliest dirty page takes redo back to 120."]
+  },
+  "21": {
+    "scheme route": ["A dependency.", "T2 creates a hold based on the seat state written by T1."],
+    "lab locks 2": ["A blocked reader.", "The exclusive lock held by T1 prevents T2 from acquiring a shared lock."],
+    "lab locks 3": ["After release.", "T2 can now read seat 1A and sees that it is available."]
+  },
+  "22": {
+    "scheme route": ["A cycle between accounts.", "Following the requests from T1 through T2 leads back to T1."],
+    "lab deadlock 3": ["Three waiting transactions.", "Each transaction needs a resource held by the next one in the cycle."],
+    "scheme tree": ["Lock granularity.", "Follow one branch from database to table, page and record."],
+    "lab intent 2": ["An intention lock.", "A table with an IX lock can accept another IX request, but a shared table lock must wait."]
+  },
+  "23": {
+    "lab phantom 3": ["A phantom row.", "The second scan finds seat 3A because another transaction inserted it between scans."],
+    "scheme route": ["A dependency cycle.", "The ordering on A points one way and the ordering on B points back."],
+    "lab isolation 2": ["Waiting to read.", "T2 cannot read A while T1 holds its exclusive lock."]
+  },
+  "24": {
+    "lab timestamp 2": ["A late write.", "A reader at 115 has already seen the item, so the write at 110 is rejected."],
+    "lab validation 3": ["A changed version.", "Validation finds version 8 where the transaction had read version 7."],
+    "lab versions 2": ["Finding a visible version.", "At time 110, the reader skips version 120 and reaches the one written at 105."]
+  },
+  "25": {
+    "scheme tree": ["One report, three waits.", "Each purchase needs a page covered by the report’s shared locks."],
+    "lab snapshot 2": ["A snapshot at 160.", "The price written at 152 is visible. The later price at 175 is still out of view."],
+    "lab skew 4": ["Competing assignments.", "Both transactions initially see zero holds. Aborting S2 leaves one assignment."],
+    "scheme route": {
+      "T1 reads Sales | T2 inserts Charlie\nNo Charlie in result | Changes membership": ["Changing membership.", "Inserting Charlie changes which rows a later scan can find."],
+      "Version 2 | Version 1\nTime 25: $150 | Time 10: $100": ["Two prices.", "A reader looking back before time 25 can follow the link to the earlier price."],
+      "Version 3 | Version 2 | Version 1\nTime 40: $130 | Time 25: $150 | Time 10: $100": ["A new head.", "The update at time 40 adds a price of $130 while preserving the older versions."]
+    }
+  },
+  "26": {
+    "lab costs 4": ["Reading in blocks.", "Holding 100 pages of R at a time reduces the number of passes over S to ten."],
+    "scheme tree": ["Matching partitions.", "Applying the same hash function sends equal keys to corresponding partitions."],
+    "lab join 5": ["Counting pairs.", "Each customer key contributes the product of its counts on the two sides."],
+    "lab merge 3": ["The cost of sorting.", "R takes two sort passes and S takes three before the final merge."]
+  },
+  "27": {
+    "lab quarters 4": ["A seasonal peak.", "The fourth quarter alone contains more orders than the first three combined."],
+    "lab country 3": ["Uneven frequencies.", "The US code accounts for 600,000 rows, four times the count for GB."],
+    "scheme tree": {
+      "-: Join I and T\n0: I = R join S | 0: T\n0: R | 0: S": ["An intermediate result.", "The output of the first join becomes an input to the second."],
+      "-: Add t: 400,000 rows\n0: Add mc: 200,000 rows | 0: t\n0: Join: 50,000 rows | 0: mc\n0: mi | 0: ci": ["Estimates up the tree.", "The estimate grows from 50,000 to 200,000 and finally to 400,000 rows."],
+      "-: Base counts: 1,000,000 rows\n0: Add cn | 0: n\n0: Join t and ci | 0: cn\n0: t | 0: ci": ["Using base counts.", "The plan starts with t and ci and estimates a million rows at the root."],
+      "-: Propagated: 10,531.14 rows\n0: Add ci | 0: n\n0: Join t and cn | 0: ci\n0: t | 0: cn": ["Propagating estimates.", "This plan starts with t and cn and estimates about 10,531 rows at the root."]
+    },
+    "lab qerror 2": ["Measuring the error.", "A million estimated rows divided by 10,532 observed rows gives a factor of about 95."]
+  },
+  "28": {
+    "scheme tree": {
+      "-: Join ABCD\n0: Join ABC | 0: D\n0: Join AB | 0: C\n0: A | 0: B": ["A left-deep tree.", "Start with A and B, then add C and D one at a time."],
+      "-: Join ABCD\n0: Join AB | 0: Join CD\n0: A | 0: B | 1: C | 1: D": ["A bushy tree.", "Each side of the final join combines two relations."],
+      "-: Join\n0: Join | 0: C\n0: A | 0: B": ["One more relation.", "The root combines the result of joining A and B with C."],
+      "-: Join\n0: Join | 0: name\n0: Join | 0: cast_info\n0: movie_info | 0: title": ["A chain of joins.", "The plan adds cast_info and then name to the result of joining movie_info and title."],
+      "-: Join\n0: Join | 0: Join\n0: movie_info | 0: title | 1: cast_info | 1: name": ["Two branches.", "The plan joins cast_info with name separately before combining the two results."]
+    },
+    "lab chain 2": ["Building larger plans.", "The cost for ABC includes the cost of AB plus the estimate for joining C."],
+    "lab chain 3": ["Choosing a split.", "Combining AB with CD costs 30 units in this example. The left-deep alternative costs 87."]
+  },
+  "29": {
+    "lab range 3": ["A selective range.", "Only 100 of 2.5 million rows qualify, making the index scan cheaper here."],
+    "scheme route": {
+      "Customer | Scan Orders | Compare keys | Emit matches\nOne outer row | Every inner row | Customer ID | One per order": ["Scanning the inner input.", "Each customer triggers a pass through all orders."],
+      "Customer | Probe index | Fetch orders | Emit matches\nOne outer row | Customer ID | By record ID | One per order": ["Probing an index.", "The customer ID leads to record identifiers for matching orders."]
+    },
+    "lab methods 3": ["Choosing a join method.", "Compare the cost of processing 200 outer rows against two million inner rows."],
+    "scheme tree": {
+      "-: Index join: 20,100\n0: Scan Customers | 0: Orders by o_custkey": ["An indexed inner input.", "The customer scan supplies keys for probes into Orders."],
+      "-: Index join: 34,152.78\n0: Index join: 1,651.39 | 0: lineitem by l_orderkey\n0: Filter: 150.00 | 0: orders by o_custkey\n0: Scan customer": ["Two index joins.", "Each matching order supplies the key for a second probe into lineitem."]
+    }
+  },
+  "30": {
+    "scheme tree": {
+      "-: Join ABCD\n0: Join ABC | 0: D\n0: Join AB | 0: C\n0: A | 0: B": ["Extending a partial plan.", "Each join adds one base relation to the result on the left."],
+      "-: Join ABCD\n0: Join AB | 0: Join CD\n0: A | 0: B | 1: C | 1: D": ["Combining partial plans.", "The two inputs at the root are themselves join results."]
+    },
+    "lab memo 3": ["Groups in the memo.", "G4 represents the first join. G5 uses G4 as an input, and G6 projects its result."],
+    "lab memo 5": ["Alternatives in one group.", "G4 now includes a reversed input order and a hash join implementation."],
+    "scheme route": ["A request for a child.", "Considering a hash join for G3 creates a request for a plan to produce G1."],
+    "lab winner 3": ["When order matters.", "A scan costs 70 until sorting adds 20. The ordered path costs 75."]
+  },
+  "31": {
+    "lab bloom 1": ["Setting bits.", "Inserting key 101 sets positions 2, 9 and 12."],
+    "lab bloom 3": ["Adding another key.", "Key 315 sets positions 1, 5 and 7 while preserving the earlier bits."],
+    "lab bloom 4": ["A false positive.", "Key 422 was never inserted, yet the other keys have set all three positions it tests."],
+    "lab filters 8": ["Reordering filters.", "After F2 rejects the first row, it gets the first chance to test the second."],
+    "lab lookup 3": ["A unique lookup.", "With one matching key, the scalar lookup and join each keep one row here."],
+    "scheme tree": {
+      "-: Hash join\n0: Other input | 0: Test info_type_name\n1: Scan movie_info": ["Filtering before a hash join.", "Rows from movie_info pass through the name test on their way to the join."],
+      "-: Index nested loops\n0: Filter on info | 0: Probe movie_info\n0: Scan info_type | 1: Key: info_type_id": ["Probing from the other side.", "The plan filters info_type first, then uses its IDs to find movie_info rows."]
+    }
+  }
+}

@@ -135,7 +135,7 @@ def split_numbered_source_line(line: str) -> tuple[str, str] | None:
     return None
 
 
-def render_code_block(code_lines: list[str], code_lang: str, *, reader=False,
+def render_code_block(code_lines: list[str], code_lang: str, *, chapter_number=None,
                       caption=None, note="", commit=DEFAULT_BUZZDB_COMMIT) -> str:
     focus = set()
     fence = re.fullmatch(r"(\w+)\s+\{(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)\}", code_lang)
@@ -143,10 +143,10 @@ def render_code_block(code_lines: list[str], code_lang: str, *, reader=False,
         code_lang = fence[1]
         for start, end in re.findall(r"(\d+)(?:-(\d+))?", fence[2]):
             focus.update(range(int(start), int(end or start) + 1))
-    if reader:
+    if chapter_number is not None:
         url = source_url(*caption.groups()[1:4], commit=commit) if caption else ""
         return chapter_reader.listing(code_lines, code_lang, focus, fence[2] if fence else "",
-                                      caption, note, url)
+                                      caption, note, url, chapter_number)
     nonempty = [line for line in code_lines if line.strip()]
     numbered = [split_numbered_source_line(line) for line in nonempty]
     numbered_count = sum(1 for line in numbered if line is not None)
@@ -373,7 +373,7 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
 
     def flush_code() -> None:
         nonlocal code_lines, code_lang, listing_caption, listing_note
-        html_parts.append(render_code_block(code_lines, code_lang, reader=reader,
+        html_parts.append(render_code_block(code_lines, code_lang, chapter_number=chapter_number,
                                             caption=listing_caption, note=listing_note, commit=commit))
         listing_caption = None
         listing_note = ""
@@ -632,7 +632,7 @@ def load_chapters(toc_data: dict) -> dict[str, RenderedChapter]:
             chapter_id=chapter_id,
             slug=chapter_id,
             title=entry["title"],
-            body_html=f'<div class="chapter-intro" id="overview">{introduction}</div>\n{body_html}',
+            body_html=chapter_reader.introduction(introduction) + "\n" + body_html,
             toc=toc,
             source_path=md_path,
             source_commit=commit,
@@ -709,7 +709,8 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
     )
     info = (
         f'<div class="book-info"><strong>{html.escape(toc_data["subtitle"])}</strong>'
-        f'{html.escape(toc_data["author"])} &middot; {html.escape(toc_data["affiliation"])}'
+        f'<a href="{html.escape(toc_data["author_url"])}" rel="author">{html.escape(toc_data["author"])}</a><br>'
+        f'{html.escape(toc_data["affiliation"])}'
         '</div>'
     )
     prologue = (
@@ -722,7 +723,6 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
         breadcrumbs='<a href="#top" aria-current="page">Contents</a>',
         actions='<a class="next" href="prologue.html" title="Prologue" aria-label="Prologue">@icon(ArrowRight)</a>',
         search="Search contents", sections=chapter_reader.book_outline(entries), body=info + prologue + "".join(body),
-        art_key="contents", art_alt="An open book showing a database.",
         contribution=chapter_reader.contribution_footer(GLOBAL_TOC, "Table of Contents", "index.html"),
         footer='<a class="next" href="prologue.html">Prologue @icon(ArrowRight)</a>',
     )
@@ -737,7 +737,7 @@ def render_prologue(entries: list[dict]) -> str:
         actions=('<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'
                  + chapter_reader.chapter_link(entries[0], "next", base="chapters/")),
         search="Search prologue", sections=chapter_reader.book_outline(entries, page="prologue"),
-        body=f'<div class="chapter-intro" id="overview">{prose}</div>',
+        body=chapter_reader.introduction(prose),
         art_key="contents", art_alt="An open book showing a database.",
         contribution=chapter_reader.contribution_footer(export_book.PROLOGUE, "Prologue", "prologue.html"),
         footer=chapter_reader.chapter_link(entries[0], "next", footer=True, base="chapters/"),
@@ -793,6 +793,7 @@ def write_site(toc_data: dict, generated: dict[str, RenderedChapter]) -> None:
                  "trace.css", "experiments.js", "rtree.js", "rtree-reader.js", *(f"{k}.js" for k in chapter_reader.LABS),
                  "buzzdb.png", "LUCIDE-LICENSE.txt"):
         shutil.copyfile(chapter_reader.ASSETS / name, PUBLIC / "static" / name)
+    shutil.copytree(chapter_reader.ASSETS / "press", PUBLIC / "static" / "press", dirs_exist_ok=True)
     art = PUBLIC / "static" / "illustrations"
     art.mkdir(exist_ok=True)
     for key in ("contents", *chapter_reader.ILLUSTRATIONS):

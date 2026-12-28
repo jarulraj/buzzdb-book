@@ -921,13 +921,11 @@ def pdf_diagram(drawing, width):
     return drawing
 
 
-def web_diagram(drawing, lines, language=""):
+def web_diagram(drawing, lines, language="", *, artwork=None, caption=None):
     import base64
     import html
     from reportlab.graphics import renderSVG
 
-    svg = renderSVG.drawToString(drawing)
-    data = base64.b64encode(svg.encode("utf-8")).decode("ascii")
     source = html.escape("\n".join(lines))
     replay = ""
     kind = language.split(" ", 1)[0]
@@ -936,10 +934,18 @@ def web_diagram(drawing, lines, language=""):
                   f'data-example="{match[1]}" data-step="{match[2]}">'
                   '@icon(Play) Open in explorer</a>')
     structured = kind in EXPLORERS or kind in ("layout", "scheme")
-    alt = source if structured else "Diagram"
+    if artwork is None:
+        svg = renderSVG.drawToString(drawing)
+        data = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+        alt = source if structured else "Diagram"
+        artwork = (f'<img alt="{alt}" width="{round(drawing.width)}" '
+                   f'src="data:image/svg+xml;base64,{data}">')
     title = "" if structured else 'title="Enlarge diagram" '
+    caption_html = ""
+    if caption:
+        heading, note = caption
+        caption_html = f'<figcaption><p><strong>{html.escape(heading)}</strong> {html.escape(note)}</p></figcaption>'
     return (f'<figure class="diagram"><button type="button" {title}'
-            f'aria-label="Enlarge diagram"><img alt="{alt}" width="{round(drawing.width)}" '
-            f'src="data:image/svg+xml;base64,{data}"></button>'
-            f'{replay}'
+            f'aria-label="Enlarge diagram">{artwork}</button>'
+            f'{caption_html}{replay}'
             f'<details><summary>Text version</summary><pre>{source}</pre></details></figure>')

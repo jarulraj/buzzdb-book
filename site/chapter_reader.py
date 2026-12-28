@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from book_figures import diagram, web_diagram
+import press
 
 ASSETS = Path(__file__).with_name("reader")
 ROOT = ASSETS.parents[1]
@@ -131,10 +132,11 @@ def highlight(lines, language):
     return "".join(output).removesuffix("\n").split("\n")
 
 
-def listing(lines, language, focus, focus_label, caption, note, source_url):
+def listing(lines, language, focus, focus_label, caption, note, source_url, chapter_number):
     drawing = diagram(lines, language)
     if drawing is not None:
-        return web_diagram(drawing, lines, language)
+        return web_diagram(drawing, lines, language, artwork=press.diagram_svg(drawing, lines),
+                           caption=press.figure_caption(chapter_number, language, lines))
     label = {"cpp": "C++", "sql": "SQL"}.get(language, "")
     anchor = ""
     side = ""
@@ -253,13 +255,28 @@ def contribution_footer(source, label, web_path):
     )
 
 
-def reader_page(*, kicker="", **fields):
+def introduction(prose):
+    """Leave the opening letter in the searchable text, even with decorative initials."""
+    match = re.match(r"<p>([A-Z])", prose)
+    initial = f' data-initial="{match[1]}"' if match else ""
+    return f'<div class="chapter-intro" id="overview"{initial}>{prose}</div>'
+
+
+def reader_page(*, kicker="", art_key=None, art_alt="", **fields):
     template = Template((ASSETS / "chapter.html").read_text())
     kicker_html = f'<a class="kicker" href="#top">{kicker}</a>' if kicker else ""
     title = (html.escape(BOOK["title"] + ": " + BOOK["subtitle"]) if fields["page"] == "contents"
              else fields["title"] + " &#183; " + html.escape(BOOK["title"]))
-    document = template.substitute(icons=(ASSETS / "icons.svg").read_text(), kicker=kicker_html,
-                                   page_title=title, author=html.escape(BOOK["author"]), **fields)
+    illustration = ""
+    if art_key:
+        illustration = (f'<img src="{fields["root"]}static/illustrations/{html.escape(art_key)}.webp" '
+                        f'alt="{html.escape(art_alt)}" width="768" height="512">')
+    document = template.substitute(
+        icons=(ASSETS / "icons.svg").read_text() + press.PATTERNS,
+        kicker=kicker_html, page_title=title, illustration=illustration,
+        author=html.escape(BOOK["author"]),
+        **fields,
+    )
     return re.sub(r"@icon\((\w+)\)", lambda m: icon(m[1]), document)
 
 
@@ -343,7 +360,7 @@ def page(chapter, entries, inline_md):
                     '@icon(ArrowRight)</a>')),
         search="Search this chapter", sections=book_outline(entries, chapter.chapter_id, sections),
         body=chapter.body_html,
-        art_key=html.escape(entry["chapter_key"]), art_alt=html.escape(ILLUSTRATIONS[entry["chapter_key"]]),
+        art_key=entry["chapter_key"], art_alt=ILLUSTRATIONS[entry["chapter_key"]],
         contribution=contribution_footer(chapter.source_path, f"Chapter {number}: {chapter.title}",
                                          f"chapters/{chapter.slug}/index.html"),
         footer=chapter_link(following, "next", footer=True) or (
