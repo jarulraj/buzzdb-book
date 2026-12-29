@@ -2,7 +2,7 @@
 
 The [chapter files](chapters/) and [table of contents](configs/global_toc.json) supply the text and its order. The build uses the illustrations in the repository. It requires neither an API key nor a separate copy of BuzzDB.
 
-## Build
+## Build an offline draft
 
 Use Python 3.12 and a full Git checkout. A shallow clone lacks the history needed to identify the last revision of each chapter. From the repository root on macOS or Linux, run:
 
@@ -38,6 +38,23 @@ Open `site/public/index.html` in a browser. No web server is necessary. The read
 For a published copy of these files, see [Release and manifest](https://github.com/jarulraj/buzzdb-book/releases/tag/v1.0.0).
 
 For search, use the marked Markdown. Keep the manifest with it. A chunk number identifies a passage in one version of the book and need not identify the same passage in another.
+
+## Preview the PDF for publication
+
+For page numbers and final review, use the PDF built by the **Book** workflow on `main`. Running Chromium separately on macOS and Linux can change line wrapping and page breaks.
+
+With the GitHub CLI signed in and the same commit checked out, use the ID of a successful **Book** push or manual **check** run. The following commands select the latest successful push for this commit.
+
+```sh
+run_id=$(gh run list --workflow book.yml --branch main --event push --commit "$(git rev-parse HEAD)" \
+  --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+python site/build.py --preview "$run_id"
+python scripts/check_book.py
+```
+
+Open `output/preview/buzzdb-book.pdf`. The command verifies the run and the download checksums, refreshes the reader and its downloads, and saves the run ID and PDF checksum in `output/preview/pages.txt`. An offline draft build leaves this review copy intact. To check a chapter's final pagination, use its bookmark in this PDF. A standalone chapter build starts its own page numbering.
+
+The workflow retains the build for seven days. If the run is unavailable, run **Book** with **check** on `main`, then preview that run by ID. See [Maintaining an edition](MAINTAINING.md) for publication.
 
 ## Test
 

@@ -12,6 +12,10 @@ on:
         type: choice
         default: check
         options: [check, pages, draft-release]
+      preview:
+        description: For pages, paste RUN_ID:PDF_SHA256 from the local preview
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -20,6 +24,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     outputs:
       publish: ${{ steps.gate.outputs.publish }}
     steps:
@@ -38,8 +45,16 @@ jobs:
         run: node --test tests/*.test.cjs
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests
-      - run: python -m playwright install --with-deps --only-shell chromium
-      - run: python site/build.py
+      - if: inputs.operation != 'pages'
+        run: python -m playwright install --with-deps --only-shell chromium
+      - if: inputs.operation != 'pages'
+        run: python site/build.py
+      - name: Reuse the reviewed PDF and companion downloads
+        if: inputs.operation == 'pages'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW: ${{ inputs.preview }}
+        run: python site/build.py --reviewed "$PREVIEW"
       - run: python scripts/check_book.py
       - run: git diff --exit-code -- chapters configs
       - name: Allow only an explicit manual operation on the public book
@@ -53,9 +68,14 @@ jobs:
            (inputs.operation == 'draft-release' && startsWith(github.ref, 'refs/tags/v')))
         run: echo "publish=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
-        if: steps.gate.outputs.publish == 'true' && inputs.operation == 'pages'
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && inputs.operation == 'check') ||
+           (steps.gate.outputs.publish == 'true' && inputs.operation == 'pages'))
         with:
           path: site/public
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.gate.outputs.publish == 'true' && inputs.operation == 'draft-release'
         with:

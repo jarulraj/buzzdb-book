@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import html
 import json
 import re
@@ -867,10 +868,22 @@ def write_site(toc_data: dict, generated: dict[str, RenderedChapter]) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the reader and its downloads.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview", metavar="RUN_ID", help="Use the checked PDF from a Book run on main.")
+    mode.add_argument("--reviewed", metavar="RUN_ID:PDF_SHA256", help="Require the exact reviewed PDF.")
+    args = parser.parse_args()
     toc_data = json.loads(GLOBAL_TOC.read_text(encoding="utf-8"))
     generated = load_chapters(toc_data)
-    export_book.main([], rendered=generated)
+    if args.preview is None and args.reviewed is None:
+        export_book.main([], rendered=generated)
+    else:
+        import book_preview
+        reviewed = args.reviewed is not None
+        receipt = book_preview.restore(args.reviewed if reviewed else args.preview, reviewed=reviewed)
     write_site(toc_data, generated)
+    if args.preview is not None:
+        book_preview.save_preview(receipt)
 
 
 if __name__ == "__main__":
