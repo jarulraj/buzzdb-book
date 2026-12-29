@@ -10,7 +10,17 @@ Use Python 3.12 and a full Git checkout. A shallow clone lacks the history neede
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+python -m playwright install --only-shell chromium
 python site/build.py
+```
+
+The PDF uses headless Chromium to print the reader’s local fonts, illustrations and diagrams. On Linux, add `--with-deps` to the browser installation command if system libraries are missing. After installation, PDF rendering works offline.
+
+To preview selected chapters without overwriting the complete book or its manifest, choose separate output paths.
+
+```sh
+python scripts/export_book.py --chapters 1 --pdf output/pdf/sample.pdf \
+  --tokensmith-md output/tokensmith/sample.md --manifest output/tokensmith/sample.json
 ```
 
 Open `site/public/index.html` in a browser. No web server is necessary. The reader and its downloads work offline. Links to source files and papers require a connection.

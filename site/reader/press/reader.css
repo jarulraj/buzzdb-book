@@ -314,3 +314,18 @@ figcaption a + p { margin-left: .22em; }
   #chapter-explorer[data-chapter="ch1"] #trace-form label { display: grid; gap: 2px; }
   #chapter-explorer[data-chapter="ch1"] #trace-form input[type=number] { width: 100%; min-width: 0; font-size: 16px; }
 }
+
+/* Share the notation and line breaks in derivations between screen and print. */
+.math, .equation {
+  font-family: var(--serif);
+  font-variant-numeric: lining-nums;
+  color: var(--ink);
+}
+.math.short { white-space: nowrap; }
+.equation { display: block; text-align: center; text-wrap: balance; line-height: 1.48; }
+.equation + .equation { margin-top: .12em; }
+.chapter-section :is(sub,sup), .chapter-intro :is(sub,sup), .math :is(sub,sup) {
+  font-size: .76em; line-height: 0; position: relative; vertical-align: baseline;
+}
+:is(.chapter-section,.chapter-intro,.math) sub { bottom: -.25em; }
+:is(.chapter-section,.chapter-intro,.math) sup { top: -.45em; }

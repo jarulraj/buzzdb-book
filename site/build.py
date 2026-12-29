@@ -8,10 +8,12 @@ import shutil
 import textwrap
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 import chapter_reader
+import formulas
 import export_book
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,12 +90,18 @@ def inline_md(text: str, commit: str = DEFAULT_BUZZDB_COMMIT) -> str:
 
     def stash_code(match: re.Match[str]) -> str:
         token = f"@@CODE{len(code_tokens)}@@"
-        escaped_code = html.escape(match.group(1))
+        if formulas.is_formula(match[1]):
+            code_tokens[token] = formulas.expression(match[1])
+            return token
+        escaped_code = html.escape(match[1])
         code_tokens[token] = f"<code>{linkify_source_refs(escaped_code, commit)}</code>"
         return token
 
     text = re.sub(r"`([^`]+)`", stash_code, text)
     text = html.escape(text)
+    text = formulas.prose(text)
+    # Restore only paired, attribute-free math tags. Code spans are still stashed.
+    text = re.sub(r"&lt;(sub|sup)&gt;([^&<>]+)&lt;/\1&gt;", r"<\1>\2</\1>", text)
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', text)
     text = re.sub(r"\*\*([^*\n]+?)\*\*", r"<strong>\1</strong>", text)
     text = re.sub(r"(?<!\\)(?<!\*)\*(?!\s)([^*\n]*?\S)\*(?!\*)", r"<em>\1</em>", text)
@@ -176,12 +184,10 @@ def render_code_block(code_lines: list[str], code_lang: str, *, chapter_number=N
 
 
 def table_cells(row: str) -> list[str]:
-    row = row.strip()
-    if row.startswith("|"):
-        row = row[1:]
-    if row.endswith("|"):
-        row = row[:-1]
-    return [cell.strip() for cell in row.split("|")]
+    # Cardinalities such as `|Outer|` must stay in a single cell in both editions.
+    if "```" in row:
+        return [cell.strip() for cell in row.strip().strip("|").split("|")]
+    return export_book.parse_table_row(row)
 
 
 def table_alignment(separator: str) -> list[str]:
@@ -350,7 +356,14 @@ def markdown_blocks_to_html(lines: list[str], collect_toc: bool = False, commit:
                 anchor = "term-" + export_book.slugify(name)
                 html_parts.append(f'<p id="{anchor}">{inline_md(text, commit)}</p>')
             elif text:
-                html_parts.append(f"<p>{inline_md(text, commit)}</p>")
+                # Preserve adjacent derivation steps, while reflowing ordinary prose.
+                runs = []
+                for equation, group in groupby(paragraph, key=formulas.display):
+                    if equation:
+                        runs.extend(f'<span class="equation">{inline_md(line, commit)}</span>' for line in group)
+                    else:
+                        runs.append(inline_md(" ".join(group), commit))
+                html_parts.append("<p>" + "".join(runs) + "</p>")
             paragraph = []
 
     def flush_list() -> None:
@@ -812,7 +825,7 @@ def write_site(toc_data: dict, generated: dict[str, RenderedChapter]) -> None:
 def main() -> None:
     toc_data = json.loads(GLOBAL_TOC.read_text(encoding="utf-8"))
     generated = load_chapters(toc_data)
-    export_book.main([])
+    export_book.main([], rendered=generated)
     write_site(toc_data, generated)
 
 

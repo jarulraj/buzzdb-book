@@ -1,0 +1,200 @@
+@page { size: Letter; margin: 0 }
+:root {
+  --serif:"Print Alegreya",Georgia,serif; --mono:"Print Inconsolata",monospace;
+  --paper: #fff; --pad: 0pt; --aside: 118pt; --gap: 16pt; --size: 12.3pt;
+  --width: 484pt; --inset: 64pt; --lead: 16.5pt;
+}
+* { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+html,body,main { margin:0; padding:0; background:white; width:612pt; }
+main { --prose:var(--size); --note:10.4pt; --sans:"Alegreya Sans",sans-serif; }
+body > :not(main,svg) { display:none !important }
+a { color: var(--accent); text-underline-offset:1.6pt; text-decoration-thickness:.48pt; }
+b,strong { font-weight:700 }
+.sheet { width:612pt; height:791.8pt; break-after:page; position:relative; }
+.sheet:last-child { break-after:auto; }
+.sheet > .chapter-section,.measure.chapter-section {
+  width:var(--width); margin:0; padding:0; border:none; display:flex; flex-direction:column;
+  font:440 var(--prose)/var(--lead) var(--serif); text-wrap:pretty; overflow-wrap:normal;
+}
+.sheet > .chapter-section { position:absolute; top:57pt; left:var(--inset); }
+.chapter-section::before { content:none; }
+.chapter-section > * { flex:none; margin:0; }
+.chapter-section > p { margin:0; }
+.chapter-section :is(h2,h3,h4) { margin:0; color:var(--ink); line-height:1.15; text-wrap:balance; }
+.chapter-section h2 { font-size:19pt; }
+.chapter-section h3 { font-size:15.6pt; }
+.chapter-section .heading-number { font-size:.83em; font-weight:600; }
+.chapter-section .ornament { width:42pt; height:auto; margin:0 auto 9pt; display:block; }
+
+/* Chapter openers */
+.chapter-section > .chapter-title {
+  display:grid; grid-template-columns:minmax(0,1fr) var(--aside); align-items:center; gap:var(--gap);
+  min-height:0; padding:0; margin:0; text-align:center; line-height:1;
+}
+.chapter-title > div::before { content:none; }
+.chapter-title .flourish { display:block; width:151pt; max-width:none; margin:0 auto 8pt; }
+.chapter-title .kicker { font:700 11.6pt/1.1 var(--caps); letter-spacing:.12em; color:var(--accent); }
+.chapter-title h1 { font:400 26pt/1.085 var(--caps); letter-spacing:.01em; text-wrap:balance; margin:5pt 0 0; }
+.chapter-title > img { display:block; clip-path:inset(1.45pt); width:113pt; height:auto; max-width:100%; margin:0 auto; }
+.chapter-section .chapter-intro {
+ --aside:123pt; display:grid; width:100%; grid-template-columns:minmax(0,1fr) var(--aside);
+ column-gap:var(--gap); row-gap:8pt; font:inherit;
+}
+.chapter-intro > p { margin:0; }
+.chapter-intro[data-initial] > p:first-child::first-letter { float:none; font:inherit; margin:0; color:inherit; background:none; padding:0; }
+.chapter-intro > p .drop { display:block; float:left; width:43pt; height:43pt; margin:3pt 6pt 0 0; }
+.chapter-section .chapter-intro .blockquote-callout {
+  display:block; grid-area:1 / 2 / 3 / 3; margin:1.3pt 0 0; padding:0; border:none; background:transparent;
+  color:var(--text); font:440 10.2pt/1.27 var(--serif); text-wrap:pretty;
+}
+.chapter-intro .blockquote-callout :is(h4,p) { font:inherit; margin:0; display:inline; }
+.chapter-section p, .chapter-section li { hyphens:manual; }
+.chapter-section > ol, .chapter-section > ul, .chapter-section aside ol { margin:0; padding-left:18pt; }
+.chapter-section li + li { margin-top:4.25pt; }
+.chapter-section li > p { margin:0; }
+.chapter-section > .quick-check, .chapter-section > .blockquote-callout {
+  margin:0; border:none; border-top:.6pt solid var(--border); border-bottom:.6pt solid var(--border);
+  padding:8pt 0 9pt; font:440 11.55pt/15pt var(--serif);
+}
+.chapter-section .quick-check h4,.chapter-section .blockquote-callout h4 {
+  display:block; margin:0 0 4pt; color:var(--ink); font:700 13pt/1.2 var(--serif);
+}
+.chapter-section .quick-check h4 span { color:var(--accent); font-variant-numeric:lining-nums; }
+.quick-check h4 a { float:right; font:700 10.6pt/1.4 var(--sans); }
+.quick-check p { margin-bottom:0; }
+
+/* Tables */
+.chapter-section .table-wrap { overflow:visible; width:100%; }
+.chapter-section .markdown-table { font:400 11.05pt/13pt var(--sans); width:auto; min-width:64%;
+ max-width:100%; margin:auto; border-block:1.05pt solid var(--ink); }
+.chapter-section .markdown-table :is(th,td) { padding:3.4pt 6pt; overflow-wrap:normal; }
+.chapter-section .markdown-table th { font-weight:700; border-bottom:.65pt solid var(--ink); }
+.chapter-section .markdown-table th:first-child { text-align:left; }
+.chapter-section .markdown-table td:first-child { font-weight:400; }
+main :not(pre) > code { font-size:.86em; line-height:1; background:var(--quiet); box-decoration-break:clone;
+ padding:0 .13em .03em; color:var(--result-ink); }
+a code { color:inherit; }
+
+/* Listings and diagrams */
+.chapter-section > figure { --row:12.05pt; display:grid; grid-template-columns:minmax(0,1fr); gap:0; width:100%; margin:0; }
+.chapter-section > figure:has(figcaption) {
+ display:grid; grid-template-columns:minmax(0,1fr) var(--aside); column-gap:var(--gap); width:100%; align-items:start;
+}
+.chapter-section > figure.long { --aside:95pt; --gap:13pt; --row:11.6pt; }
+.chapter-section figcaption {
+ display:block; grid-area:1/2; align-self:start; margin:calc(26pt + var(--line,0) * var(--row)) 0 0;
+ padding:0; border:none; font:440 var(--note)/1.32 var(--serif); color:var(--text);
+}
+.chapter-section figcaption p { margin:0; display:inline; }
+.chapter-section .diagram figcaption { margin:0; }
+.chapter-section figcaption > a { font:700 1em/1.3 var(--serif); color:var(--focus-ink); }
+.chapter-section .diagram .art { border:.85pt solid var(--ink); padding:6pt 3pt; width:100%; background:white; }
+.chapter-section .diagram .book-diagram { width:100%; max-width:100%; display:block; height:auto; }
+.chapter-section figure figcaption .try { display:block; color:var(--accent); font:700 10.7pt/1.2 var(--sans); margin:5pt 0 0; }
+.chapter-section .listing { border:.65pt solid var(--soft-edge); border-radius:1.6pt; overflow:visible; }
+.chapter-section .code-head { padding:4pt 9pt; height:auto; min-height:20.5pt; gap:0; font:700 9.5pt/1 var(--sans); color:var(--result-ink); }
+.code-head :is(.symbol,.file) { font:600 9.6pt/1 var(--mono); text-decoration:none; }
+.code-head .symbol { margin-left:9pt; padding-left:9pt; }
+.code-head button, .code-head svg { display:none; }
+pre { overflow:visible; padding:6pt 0; width:100%; }
+pre code { display:block; white-space:pre; font:460 9.75pt/var(--row) var(--mono); width:100%; min-width:0; }
+.long pre code { font-size:8.85pt; }
+pre code:not(:has(.line)) { padding:0 10pt; }
+.line { display:grid; grid-template-columns:23pt 1fr; padding:0; min-height:var(--row); }
+.line .code-text { padding:0 6pt 0 17pt; text-indent:-10pt; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; word-break:normal; display:block; }
+.line::before { font-size:8.45pt; display:block; line-height:var(--row); width:auto; min-width:0; padding:0 4.5pt 0 0; margin:0; }
+.line.focus { box-shadow:inset 1.85pt 0 var(--focus-hue); }
+.line.focus::before { border-right-color:var(--focus-hue); }
+.no-source .listing { border:0; border-left:1.4pt solid var(--soft-edge); border-radius:0; background:#faf9f7; }
+.no-source .code-head { display:none; }
+.no-source pre { padding:6pt 0; }
+.no-source pre code { white-space:pre-wrap; overflow-wrap:anywhere; font-size:10pt; line-height:12.7pt; }
+.chapter-section .answer { font-size:11.45pt; line-height:15pt; }
+.answer a { display:inline; margin-right:.35em; font-variant-numeric:lining-nums; font-weight:700; }
+.chapter-section h3.answers { color:var(--ink); }
+.chapter-section .reading-author { font-size:11pt; }
+.chapter-section .reading-title { font-size:12.2pt; font-weight:600; }
+.chapter-section .term { display:block; border:none; padding:0; font-size:11.9pt; line-height:15.7pt; }
+.chapter-section .term strong { font-weight:700; }
+
+/* Running heads and page numbers */
+.sheet .running,.sheet .folio {
+ position:absolute; left:var(--inset); width:var(--width); display:flex; justify-content:space-between;
+ align-items:baseline; margin:0; padding:0; font-variant-numeric:lining-nums; color:var(--muted);
+}
+.sheet .running { top:24pt; justify-content:flex-start; gap:7pt; font:400 10.9pt/14pt var(--caps); text-transform:lowercase; letter-spacing:.045em;
+  border-bottom:.55pt solid var(--border); padding-bottom:4pt; }
+.running a,.folio a { color:inherit; text-decoration:none; }
+.running .sec { color:var(--accent); font-weight:700; margin-right:3pt; }
+.sheet .folio { bottom:24pt; font:normal 9.9pt/1.1 var(--sans); }
+.folio .num { font:600 12pt/1.1 var(--serif); color:var(--ink); font-variant-numeric:lining-nums; }
+.folio .separator { padding:0 .5em; color:var(--accent); }
+.folio .credit { font:400 9.65pt/1.25 var(--sans); }
+.chapter-section .chapter-intro .blockquote-callout h4 {display:inline; color:var(--accent); font:700 10.4pt/1.27 var(--serif); margin:0 2.5pt 0 0}
+.chapter-intro > p span.initial-text { color:#fff; letter-spacing:-.3em; }
+.chapter-section figcaption > a {display:block; margin-bottom:1.5pt; white-space:normal; font-weight:700; text-wrap:balance;}
+.chapter-section figcaption > a::after {content:none}
+.chapter-section figcaption > a + p {margin-left:0}
+.chapter-section figcaption > a span { white-space:nowrap; }
+.chapter-section, .chapter-intro, .chapter-section figcaption {font-variant-numeric:lining-nums}
+.chapter-title img.flourish {filter:none}
+.sheet[id] > .chapter-section { top:39pt; }
+.running > a:nth-child(2)::before {content:"/"; margin-right:7pt}
+.running > a:nth-child(3) {margin-left:auto; text-align:right}
+.running > a:is(:first-child,:nth-child(2)) {white-space:nowrap}
+.chapter-section .chapter-title.centered {display:block}
+.chapter-section .chapter-intro.prose {display:block; font:440 13.6pt/19pt var(--serif)}
+.chapter-intro.prose > p+p {margin-top:11pt}
+.chapter-section .separated {border-top:.6pt solid var(--border); padding-top:8pt}
+.chapter-section > h4 {font-size:13.4pt}
+.chapter-section > :is(ol,ul) > li > p:last-child {margin-bottom:0}
+.chapter-section .blockquote-callout :is(ul,ol) {margin-bottom:0}
+.chapter-section :is(p,li,figcaption) {overflow-wrap:anywhere}
+.chapter-section .markdown-table:has(th:nth-child(6)) {font-size:10.2pt;line-height:12pt}
+.chapter-section .markdown-table:has(th:nth-child(6)) :is(th,td) {padding:3pt 4pt}
+.chapter-section .code-head .symbol {overflow-wrap:anywhere;white-space:normal;overflow:visible}
+.chapter-section .code-head .file {white-space:nowrap;flex-shrink:0}
+.line.tight .code-text {letter-spacing:-.23pt}
+.chapter-section > figure.wide {grid-template-columns:minmax(0,1fr); --row:11pt}
+.chapter-section .wide figcaption {grid-area:auto; margin-top:5pt;line-height:12.75pt}
+.chapter-section .wide figcaption > a {display:inline;margin-right:5pt}
+.chapter-section > figure.dense {--row:10.45pt}
+.chapter-section > figure.dense pre code {font-size:8.6pt}
+.chapter-section .diagram .art {align-self:start}
+.chapter-section .diagram .book-diagram {max-height:477pt}
+
+/* Title page, contents and glossary */
+.chapter-section .cover {margin:auto;text-align:center; font:440 16pt/1.4 var(--serif)}
+.cover .flourish {width:234pt;margin:88pt auto 20pt}
+.cover h1 {font:400 51pt/1.1 var(--caps);margin:0 0 10pt;letter-spacing:.02em}
+.cover p {font:440 19pt/1.2 var(--serif);margin:0}
+.cover .seal {width:58pt;margin:37pt auto}
+.cover .byline {font:600 21pt/1.4 var(--serif)}
+.cover a,.contents .entry {text-decoration:none}
+.cover .version {margin-top:20pt;color:var(--muted);font:400 12pt/1.3 var(--sans)}
+.cover .imprint {margin-top:120pt; border-top:.55pt solid var(--border);padding-top:14pt;font:400 11pt/1.5 var(--sans);color:var(--muted)}
+.contents .part h2 {font:700 15.5pt/20pt var(--serif);margin:0 0 4pt}
+.contents .entry {display:flex;gap:8pt;align-items:baseline;font-size:13pt;line-height:22pt;color:var(--ink)}
+.contents .entry span:first-child {width:19pt;text-align:right;color:var(--accent);font-weight:600}
+.contents .entry span:nth-child(2) {max-width:406pt}
+.contents .entry i {flex:1; border-bottom:1pt dotted var(--border)}
+.contents .entry b {width:29pt;text-align:right;font-weight:600;color:var(--accent)}
+.appendix .alphabet {display:flex;flex-wrap:nowrap;justify-content:space-between;font:700 12pt/1.5 var(--serif)}
+.appendix .alphabet a {text-decoration:none; flex:0 0 auto; min-width:0; font:inherit}
+.appendix .definition {display:grid;grid-template-columns:124pt 1fr;gap:14pt;line-height:14.6pt;font-size:11.5pt}
+.appendix .definition h3 {display:block;font:700 11.5pt/14.6pt var(--serif);overflow-wrap:anywhere;text-wrap:pretty}
+.appendix .definition p {margin:0}
+.appendix .definition p+p {margin-top:4pt}
+.appendix > h2 {color:var(--accent); border-bottom:.55pt solid var(--border);padding-bottom:2pt}
+
+.chapter-section .compact :is(th,td) {font-size:9.8pt;line-height:11.6pt;padding:3pt 3.5pt}
+.chapter-section .compact :is(th,td) code {overflow-wrap:anywhere}
+.chapter-section .code-columns td {font:460 9pt/11.9pt var(--mono);background:#fcfcfb;white-space:pre-wrap;border:none;padding:0 6pt}
+.chapter-section .code-columns tr:first-child td {padding-top:6pt}
+.chapter-section .code-columns tr:last-child td {padding-bottom:6pt}
+.chapter-section .code-columns td+td {border-left:.5pt solid var(--border)}
+
+/* Keep formulas within the surrounding baseline grid, including in tables. */
+.chapter-section :is(sub,sup) {font-size:.76em;line-height:0;position:relative;vertical-align:baseline}
+.chapter-section sub {bottom:-.25em}
+.chapter-section sup {top:-.45em}

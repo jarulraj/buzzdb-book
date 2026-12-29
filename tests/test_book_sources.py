@@ -1,3 +1,4 @@
+import html
 import json
 from pathlib import Path
 import subprocess
@@ -15,6 +16,39 @@ import build
 
 
 class BookSources(unittest.TestCase):
+    def test_print_and_web_math(self):
+        source = "*Cost<sub>INLJ</sub>* = C<sub>N-1</sub> + x<sup>2n</sup>"
+        self.assertEqual(build.inline_md(source),
+                         "<em>Cost<sub>INLJ</sub></em> = C<sub>N-1</sub> + x<sup>2n</sup>")
+        self.assertEqual(build.inline_md("`<sub>x</sub>`"), "<code>&lt;sub&gt;x&lt;/sub&gt;</code>")
+        self.assertNotIn("<sub", build.inline_md('<sub class="x">y</sub>'))
+        self.assertEqual(build.table_cells(r"| `|Outer|` | \|R\| | 200 |"), ["`|Outer|`", "|R|", "200"])
+
+    def test_math_in_prose_and_backticks(self):
+        cases = {
+            "`h_{L+1}(key) = key % (N_0 * 2^{L+1})`": "h<sub>L+1</sub>(key) = key mod (N<sub>0</sub> × 2<sup>L+1</sup>)",
+            "`γ_{sum}(σ_{id < 2}(R))`": "γ<sub>sum</sub>(σ<sub>id &lt; 2</sub>(R))",
+            "`F^(H-1)`": "F<sup>H−1</sup>",
+            "O(N * 2^N)": "O(N × 2<sup>N</sup>)",
+            "Tᵢ → Tⱼ": "T<sub>i</sub> → T<sub>j</sub>",
+            "`ceil(log₂₅₆(10⁸))`": "⌈log<sub>256</sub>(10<sup>8</sup>)⌉",
+            "`p ≈ (1 - e^(-kn/m))^k`": "p ≈ (1 − e<sup>−kn/m</sup>)<sup>k</sup>",
+            "`min_{s ∈ S}`": "min<sub>s ∈ S</sub>",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertIn(expected, build.inline_md(source))
+        html, _ = build.markdown_blocks_to_html(["First", "step", "`F_max = floor(32 / 2)`", "`F_max = 16`"])
+        self.assertIn("First step", html)
+        self.assertEqual(html.count('class="equation"'), 2)
+
+    def test_literal_code_and_links_stay_literal(self):
+        for code in ("SELECT * FROM t", "read_ts", "log_manager", "page_id * PAGE_SIZE", "a ^ b",
+                     "mask ^ bit", "tryAcquire(T_A, R1, S)", "T_A.value", "ptr->read()", "x++"):
+            with self.subTest(code=code):
+                self.assertEqual(build.inline_md(f"`{code}`"), f"<code>{html.escape(code)}</code>")
+        self.assertIn('href="https://example.org/T_i"', build.inline_md("[Read](https://example.org/T_i)"))
+
     def test_contents_byline_and_prologue_art(self):
         toc = json.loads(build.GLOBAL_TOC.read_text())
         contents = build.render_index(toc, {})
