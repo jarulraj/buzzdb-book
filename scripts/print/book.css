@@ -144,7 +144,7 @@ pre code:not(:has(.line)) { padding:0 10pt; }
 .running > a:is(:first-child,:nth-child(2)) {white-space:nowrap}
 .chapter-section .chapter-title.centered {display:block}
 .chapter-section .chapter-intro.prose {display:block; font:440 13.6pt/19pt var(--serif)}
-.chapter-intro.prose > p+p {margin-top:11pt}
+.epilogue .chapter-intro.prose {font-size:13pt; line-height:18pt}
 .chapter-section .separated {border-top:.6pt solid var(--border); padding-top:8pt}
 .chapter-section > h4 {font-size:13.4pt}
 .chapter-section > :is(ol,ul) > li > p:last-child {margin-bottom:0}

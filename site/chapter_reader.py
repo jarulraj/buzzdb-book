@@ -293,10 +293,12 @@ def book_outline(entries, current=None, sections=(), *, page="contents"):
     index = "../../index.html" if current else "index.html" if page != "contents" else ""
     base = "../" if current else "chapters/"
     root = "../../" if current else ""
-    parts = []
-    for slug, label in (("prologue", "Prologue"), ("appendix", "Glossary and Index")):
+
+    def standalone(slug, label):
         target = 'href="#top" aria-current="page"' if not current and page == slug else f'href="{root}{slug}.html"'
-        parts.append(f'<a class="appendix-link" {target}>{label}</a>')
+        return f'<a class="appendix-link" {target}>{label}</a>'
+
+    parts = [standalone("prologue", "Prologue")]
     for (anchor, part), items in groupby(entries, key=lambda e: (e["part_id"], e["part"])):
         title = html.escape(part)
         link = f'<a href="{index}#{anchor}">{title}</a>'
@@ -314,6 +316,8 @@ def book_outline(entries, current=None, sections=(), *, page="contents"):
             else:
                 chapters.append(f'<a class="toc-chapter" href="{base}{slug}/index.html">{label}</a>')
         parts.append(outline_group(link, chapters, f"nav-{anchor}", f"Toggle chapters in {title}", True, "chapters"))
+    parts.append(standalone("appendix", "Glossary and Index"))
+    parts.append(standalone("epilogue", "Epilogue"))
     return "".join(parts)
 
 

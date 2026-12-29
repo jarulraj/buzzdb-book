@@ -16,6 +16,7 @@ from typing import Any, Iterable
 ROOT = Path(__file__).resolve().parents[1]
 CHAPTERS = ROOT / "chapters"
 PROLOGUE = CHAPTERS / "prologue.md"
+EPILOGUE = CHAPTERS / "epilogue.md"
 APPENDIX = CHAPTERS / "appendix.md"
 OUTPUT_ROOT = ROOT / "output"
 GLOBAL_TOC_PATH = ROOT / "configs" / "global_toc.json"
@@ -39,7 +40,7 @@ BLOCK_START_RE = re.compile(
 )
 SOURCE_HEADING_RE = re.compile(r"^`([^`]+)`\s+in\s+`([^`]+)`")
 SOURCE_LABELS = ("Source excerpts:", "Source snippets:", "Lab source snippets:")
-CHAPTER_LINK_RE = re.compile(r"\[([^\]]+)\]\(\.\./chapter(\d+)/chapter\.md#([a-z][a-z0-9-]*)\)")
+CHAPTER_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:\.\./)?chapter(\d+)/chapter\.md(?:#([a-z][a-z0-9-]*))?\)")
 CHAPTER_TITLE_RE = re.compile(r"^#\s*Chapter\s+(\d+)\s*[:.-]\s*(.+?)\s*$", re.IGNORECASE)
 URL_RE = re.compile(r"https?://[^\s)>]+")
 
@@ -228,6 +229,33 @@ def repair_malformed_fences(markdown: str) -> str:
 
 def prologue_text() -> str:
     return PROLOGUE.read_text(encoding="utf-8").removeprefix("# Prologue\n").strip()
+
+
+def includes_epilogue(chapters: list[ChapterDoc]) -> bool:
+    return bool(chapters and chapters[-1].toc.number == BOOK["parts"][-1]["chapters"][-1]["chapter_number"])
+
+
+def volume_chapter_link(match: re.Match[str], included: set[int] | None) -> str:
+    label, number, anchor = match.groups()
+    if included is not None and int(number) not in included:
+        return label
+    target = anchor or f"chapter-{int(number)}"
+    return f"[{label}](#{target})"
+
+
+def epilogue_text(*, web: bool = False, included: set[int] | None = None) -> str:
+    """Resolve chapter and listing references for the reader and the single-volume download."""
+    slugs = {c["chapter_number"]: c["chapter_id"] for part in BOOK["parts"] for c in part["chapters"]}
+
+    def chapter_link(match: re.Match[str]) -> str:
+        if not web:
+            return volume_chapter_link(match, included)
+        label, number, anchor = match.groups()
+        fragment = f"#{anchor}" if anchor else ""
+        return f"[{label}](chapters/{slugs[int(number)]}/index.html{fragment})"
+
+    text = EPILOGUE.read_text(encoding="utf-8").removeprefix("# Epilogue\n").strip()
+    return CHAPTER_LINK_RE.sub(chapter_link, text)
 
 
 def strip_chapter_title(markdown: str) -> str:
@@ -572,10 +600,13 @@ def build_tokensmith_markdown(chapters: list[ChapterDoc], title: str, subtitle: 
             out.append(f"### {current_part}")
             out.append("")
         out.append(f"- Chapter {chapter.toc.number}. {chapter.toc.title}")
+    if includes_epilogue(chapters):
+        out.extend(["", "[Epilogue](#epilogue)"])
     out.append("")
 
     included = {chapter.toc.number for chapter in chapters}
     for chapter in chapters:
+        out.extend([f'<a id="chapter-{chapter.toc.number}"></a>', ""])
         counters: dict[int, int] = {}
         current_section = f"Chapter {chapter.toc.number}. {chapter.toc.title}"
         pending: list[Block] = []
@@ -676,6 +707,8 @@ def build_tokensmith_markdown(chapters: list[ChapterDoc], title: str, subtitle: 
 
         flush()
 
+    if includes_epilogue(chapters):
+        out.extend(['<a id="epilogue"></a>', "## Epilogue", "", epilogue_text(included=included), ""])
     return "\n".join(out).rstrip() + "\n", chunks
 
 
@@ -726,12 +759,8 @@ def single_volume_blocks(chapter: ChapterDoc, included: set[int]) -> Iterable[Bl
             suffix += 1
         anchors[slug] = headings[index] = f"section-{chapter.toc.number}-{slug}"
 
-    def chapter_link(match: re.Match[str]) -> str:
-        label, number, anchor = match.groups()
-        return f"[{label}](#{anchor})" if int(number) in included else label
-
     def qualify(text: str) -> str:
-        text = CHAPTER_LINK_RE.sub(chapter_link, text)
+        text = CHAPTER_LINK_RE.sub(lambda m: volume_chapter_link(m, included), text)
         return re.sub(r"\]\(#([a-z0-9-]+)\)", lambda m: f"](#{anchors.get(m[1], m[1])})", text)
 
     for index, block in enumerate(chapter.blocks):

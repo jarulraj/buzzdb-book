@@ -32,9 +32,9 @@ async ({assets, book, author, url, affiliation, web}) => {
     for (const el of all(root, "[id]")) el.id = key + "--" + el.id;
     for (const a of all(root, "a[href]")) {
       const href = a.getAttribute("href");
-      const cross = href.match(/^(?:chapters|\.\.)\/([^/]+)\/index\.html#(.+)$/);
+      const cross = href.match(/^(?:chapters|\.\.)\/([^/]+)\/index\.html(?:#(.+))?$/);
       if (cross) {
-        if (included.has(cross[1])) a.href = "#" + cross[1] + "--" + cross[2];
+        if (included.has(cross[1])) a.href = "#" + cross[1] + (cross[2] ? "--" + cross[2] : "");
         else a.replaceWith(...a.childNodes);
       } else if (href.startsWith("#")) {
         a.href = "#" + key + "--" + href.slice(1);
@@ -112,8 +112,25 @@ async ({assets, book, author, url, affiliation, web}) => {
         intro.querySelector("p").prepend(image("press/initial-" + initial.toLowerCase() + ".svg", "drop"),
                                          make("span", "initial-text", initial));
       }
-      if (!number) intro.classList.add("prose");
-      add(intro, 15, "intro");
+      if (number) {
+        add(intro, 15, "intro");
+      } else {
+        // Break long unnumbered essays between paragraphs. A divider travels
+        // with the paragraph it introduces, even across a page break.
+        const paragraphGap = key === "prologue" ? 11 : 9;
+        let divider = false;
+        for (const el of [...intro.children]) {
+          if (el.matches("hr")) {
+            divider = true;
+            continue;
+          }
+          const block = make("div", "chapter-intro prose");
+          if (divider) block.append(image("press/divider.svg", "ornament"));
+          block.append(el);
+          add(block, divider ? 15 : paragraphGap, "prose");
+          divider = false;
+        }
+      }
     }
     if (!number) {
       if (!intro) for (const el of [...root.children]) {
@@ -195,7 +212,7 @@ async ({assets, book, author, url, affiliation, web}) => {
     const {key, number} = template.dataset;
     const frame = make("section", "measure chapter-section " + (number ? "chapter" : key));
     frame.append(...blocks.map(b => b.el));
-    if (number || key === "appendix") qualify(frame, key);
+    if (number || key === "appendix" || key === "epilogue") qualify(frame, key);
     main.append(frame);
     return {...template.dataset, blocks, frame};
   });

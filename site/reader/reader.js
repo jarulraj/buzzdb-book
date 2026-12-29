@@ -8,7 +8,7 @@ const contents = $("#contents");
 const appendix = $("#appendix");
 const outline = $("#outline");
 const chapterLink = $('.toc-chapter[aria-current="page"]');
-let current;
+let current = $('#outline .appendix-link[aria-current="page"]');
 
 $$(".quick-check").forEach(check => {
   const choices = check.querySelector(".check-choices");

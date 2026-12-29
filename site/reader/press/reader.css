@@ -84,7 +84,8 @@ h1 {
 }
 .chapter-title > div::before { width: min(255px, 69%); margin: 0 auto .72rem; }
 #flourishes [data-flourish="mono"]::after,
-:root[data-flourish="mono"] :is(.chapter-title > div, .chapter-section)::before {
+:root[data-flourish="mono"] :is(.chapter-title > div, .chapter-section)::before,
+:root[data-flourish="mono"] .chapter-intro > .section-break {
   filter: url(#ornament-ink);
 }
 .chapter-intro, .chapter-section {
@@ -93,11 +94,11 @@ h1 {
 }
 .chapter-intro { display: grid; width: 100%; grid-template-columns: minmax(0,1fr) var(--aside); column-gap: var(--gap); }
 #contents .chapter-title { display: block; min-height: 0; }
-#prologue .chapter-intro { display: block; }
+:is(#prologue, #epilogue) .chapter-intro { display: block; }
 .book-info { text-align: center; }
 .book-info a[rel="author"] { font: 600 20px/1.4 var(--serif); }
 @media (min-width: 1041px) {
-  #prologue .chapter-intro { width: calc(100% - var(--aside) - var(--gap)); }
+  :is(#prologue, #epilogue) .chapter-intro { width: calc(100% - var(--aside) - var(--gap)); }
 }
 .chapter-intro > p { grid-column: 1; }
 .chapter-intro .blockquote-callout {
@@ -123,10 +124,11 @@ h1 {
 }
 .chapter-intro p, .chapter-section > p { margin-bottom: .87em; }
 .chapter-section + .chapter-section { border: 0; margin-top: 1.9em; padding: 0; }
-.chapter-section::before {
+.chapter-section::before, .chapter-intro > .section-break {
   content: ""; display: block; width: 3.7em; aspect-ratio: 144 / 54;
   background: url(divider.svg) center / contain no-repeat; margin: 0 auto 1.22em;
 }
+.chapter-intro > .section-break { border: 0; margin-top: 1.35em; }
 .chapter-section :is(h2,h3,h4), .chapter-section .quick-check h4 {
   line-height: 1.18; font-family: var(--serif); font-weight: 700;
 }

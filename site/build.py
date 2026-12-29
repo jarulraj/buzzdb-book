@@ -719,6 +719,8 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
     body.append(
         '<section class="book-part" id="appendix-entry"><div class="part-row">'
         '<h2><a href="appendix.html">Appendix: Glossary and Index</a></h2></div></section>'
+        '<section class="book-part" id="epilogue-entry"><div class="part-row">'
+        '<h2><a href="epilogue.html">Epilogue</a></h2></div></section>'
     )
     info = (
         f'<div class="book-info"><strong>{html.escape(toc_data["subtitle"])}</strong>'
@@ -757,6 +759,26 @@ def render_prologue(entries: list[dict]) -> str:
     )
 
 
+def epilogue_body() -> str:
+    prose, _ = markdown_blocks_to_html(export_book.epilogue_text(web=True).splitlines())
+    return chapter_reader.introduction(prose)
+
+
+def render_epilogue(entries: list[dict]) -> str:
+    art = entries[0]["chapter_key"]
+    return chapter_reader.reader_page(
+        page="epilogue", root="", kicker=html.escape(export_book.BOOK_TITLE), title="Epilogue",
+        breadcrumbs=('<a href="index.html">Contents</a>@icon(ChevronRight)'
+                     '<a href="#top" aria-current="page">Epilogue</a>'),
+        actions=('<a class="previous" href="appendix.html" aria-label="Appendix" title="Glossary and Index">@icon(ArrowRight)</a>'
+                 '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'),
+        search="Search epilogue", sections=chapter_reader.book_outline(entries, page="epilogue"),
+        body=epilogue_body(), art_key=art, art_alt=chapter_reader.ILLUSTRATIONS[art],
+        contribution=chapter_reader.contribution_footer(export_book.EPILOGUE, "Epilogue", "epilogue.html"),
+        footer='<a href="index.html">Contents</a>',
+    )
+
+
 def render_appendix(entries: list[dict]) -> str:
     chapters = export_book.load_chapters([entry["chapter_number"] for entry in entries],
                                          export_book.load_toc(GLOBAL_TOC))
@@ -776,11 +798,13 @@ def render_appendix(entries: list[dict]) -> str:
         breadcrumbs=('<a href="index.html">Contents</a>@icon(ChevronRight)'
                      '<a href="#top" aria-current="page">Appendix</a>'),
         actions=(chapter_reader.chapter_link(entries[-1], "previous", base="chapters/")
-                 + '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'),
+                 + '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'
+                   '<a class="next" href="epilogue.html" aria-label="Epilogue" title="Epilogue">'
+                   '@icon(ArrowRight)</a>'),
         search="Search glossary", sections=chapter_reader.book_outline(entries, page="appendix"),
         body="".join(body), art_key="contents", art_alt="An open book showing a database.",
         contribution=chapter_reader.contribution_footer(export_book.APPENDIX, "Glossary and Index", "appendix.html"),
-        footer='<a href="index.html">Contents</a>',
+        footer='<a class="next" href="epilogue.html">Epilogue @icon(ArrowRight)</a>',
     )
 
 
@@ -814,6 +838,7 @@ def write_site(toc_data: dict, generated: dict[str, RenderedChapter]) -> None:
     (PUBLIC / "index.html").write_text(render_index(toc_data, generated), encoding="utf-8")
     entries = book_entries(toc_data["parts"])
     (PUBLIC / "prologue.html").write_text(render_prologue(entries), encoding="utf-8")
+    (PUBLIC / "epilogue.html").write_text(render_epilogue(entries), encoding="utf-8")
     (PUBLIC / "appendix.html").write_text(render_appendix(entries), encoding="utf-8")
     for chapter in generated.values():
         out = PUBLIC / "chapters" / chapter.slug

@@ -29,6 +29,7 @@ Open `site/public/index.html` in a browser. No web server is necessary. The read
 | --- | --- |
 | Web reader | `site/public/index.html` |
 | Prologue | `site/public/prologue.html` |
+| Epilogue | `site/public/epilogue.html` |
 | Glossary and index | `site/public/appendix.html` |
 | PDF | `output/pdf/buzzdb-book.pdf` |
 | TokenSmith Markdown | `output/tokensmith/buzzdb-book.tokensmith.md` |

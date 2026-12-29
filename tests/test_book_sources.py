@@ -60,6 +60,37 @@ class BookSources(unittest.TestCase):
         self.assertIn('src="static/illustrations/contents.webp"', prologue)
         self.assertTrue((chapter_reader.ASSETS / "illustrations/contents.webp").is_file())
 
+    def test_epilogue_navigation_and_listing(self):
+        toc = json.loads(build.GLOBAL_TOC.read_text())
+        entries = build.book_entries(toc["parts"])
+        contents = build.render_index(toc, {})
+        self.assertLess(contents.index('id="appendix-entry"'), contents.index('id="epilogue-entry"'))
+        outline = chapter_reader.book_outline(entries)
+        self.assertTrue(outline.endswith('href="epilogue.html">Epilogue</a>'))
+        epilogue = build.render_epilogue(entries)
+        first, last = entries[0]["chapter_id"], entries[-1]["chapter_id"]
+        appendix = build.render_appendix(entries)
+        self.assertIn(f'class="previous" href="chapters/{last}/index.html"', appendix)
+        self.assertEqual(appendix.count('class="next" href="epilogue.html"'), 2)
+        self.assertIn('class="previous" href="appendix.html"', epilogue)
+        self.assertEqual(epilogue.count(f'href="chapters/{first}/index.html">Chapter 1</a>'), 2)
+        self.assertIn(f'href="chapters/{first}/index.html#ch1-main-43-57">lines 49 and 50</a>', epilogue)
+
+    def test_epilogue_in_full_and_partial_exports(self):
+        toc = export_book.load_toc(export_book.GLOBAL_TOC_PATH)
+        chapters = export_book.load_chapters([1, toc[-1].number], toc)
+        book, _ = export_book.build_tokensmith_markdown(chapters, "Test", "Book")
+        closing = book.split("## Epilogue")[1]
+        self.assertIn('<a id="chapter-1"></a>', book)
+        self.assertEqual(closing.count("[Chapter 1](#chapter-1)"), 2)
+        self.assertIn("[lines 49 and 50](#ch1-main-43-57)", closing)
+        start, _ = export_book.build_tokensmith_markdown(chapters[:1], "Test", "Book")
+        self.assertNotIn("## Epilogue", start)
+        end, _ = export_book.build_tokensmith_markdown(chapters[-1:], "Test", "Book")
+        self.assertIn("lines 49 and 50", end.split("## Epilogue")[1])
+        self.assertNotIn("](#ch1-main-43-57)", end)
+        self.assertNotIn("](#chapter-1)", end)
+
     def test_reader_theme_and_illustrations(self):
         toc = json.loads(build.GLOBAL_TOC.read_text())
         chapters = build.load_chapters(toc)
@@ -164,7 +195,10 @@ class BookSources(unittest.TestCase):
                 self.assertEqual(page.body_html.count(f'id="{tool_id}"'), int(tool_id == sid))
             self.assertLess(page.body_html.index(f'id="{sid}"'), page.body_html.index(f'id="{anchor}"'))
             self.assertIn(f'href="#{sid}" class="explorer-link"', page.body_html)
-            self.assertIn(f'href="#{sid}"', build.render_chapter(page))
+            reader = build.render_chapter(page)
+            self.assertIn(f'href="#{sid}"', reader)
+            if doc.toc == toc[-1]:
+                self.assertEqual(reader.count('class="next" href="../../appendix.html"'), 2)
             self.assertNotIn("ORACLE_DATA", page.body_html)
             if options:
                 group, chapter = options

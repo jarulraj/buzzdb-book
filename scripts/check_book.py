@@ -126,6 +126,8 @@ def check_downloads(entries):
 
     pdf = PdfReader(PDF_OUT)
     check(pdf.metadata.title == BOOK["title"] and pdf.metadata.author == BOOK["author"], "PDF metadata")
+    outline = [dest.title for dest in pdf.outline if not isinstance(dest, list)]
+    check(outline[-2:] == ["Glossary and Index", "Epilogue"], "Missing or misplaced PDF epilogue")
     destinations = set()
     for page in pdf.pages:
         for annotation in page.get("/Annots", []):
@@ -146,17 +148,21 @@ def main():
     pages = {path: Page(path) for path in PUBLIC.rglob("*.html")}
     appendix = PUBLIC / "appendix.html"
     prologue = PUBLIC / "prologue.html"
-    check(len(pages) == len(entries) + 3 and {PUBLIC / "index.html", prologue, appendix} <= pages.keys(),
-          "Unexpected page count or missing contents, prologue or appendix")
-    check("prologue.html" in pages[PUBLIC / "index.html"].links, "Missing prologue in contents")
-    check(f"{BOOK['repository']}/edit/main/chapters/prologue.md" in pages[prologue].links,
-          "Missing prologue edit link")
-    check("appendix.html" in pages[PUBLIC / "index.html"].links, "Missing appendix in contents")
+    epilogue = PUBLIC / "epilogue.html"
+    index = PUBLIC / "index.html"
+    extras = {index, prologue, epilogue, appendix}
+    check(len(pages) == len(entries) + len(extras) and extras <= pages.keys(),
+          "Unexpected page count or missing contents, prologue, epilogue or appendix")
+    for path in (prologue, epilogue, appendix):
+        check(path.name in pages[index].links, f"Missing {path.stem} in contents")
+        check(f"{BOOK['repository']}/edit/main/chapters/{path.stem}.md" in pages[path].links,
+              f"Missing {path.stem} edit link")
     check(len({e["chapter_id"] for e in entries}) == len(entries) == len(pins), "Invalid chapter list")
     for page in pages.values():
         page.validate(pages)
     for entry in entries:
         page = pages[PUBLIC / "chapters" / entry["chapter_id"] / "index.html"]
+        check("../../epilogue.html" in page.links, f"{page.path}: missing epilogue link")
         check("../../appendix.html" in page.links, f"{page.path}: missing glossary link")
         terms = {key for key in page.ids if key.startswith("term-")}
         check(terms and terms <= pages[appendix].ids, f"{page.path}: missing glossary entries")

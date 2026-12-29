@@ -79,6 +79,8 @@ The book is divided into seven parts.
 30. [Cascades Optimizer](chapters/chapter30/chapter.md)
 31. [Adaptive Query Processing and UDF-Aware Optimization](chapters/chapter31/chapter.md)
 
+[Epilogue](chapters/epilogue.md)
+
 </details>
 
 [Build and test](BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Cite](CITATION.cff) · [Credits](NOTICE)
