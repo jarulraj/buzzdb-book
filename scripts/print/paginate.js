@@ -248,6 +248,8 @@ async ({assets, book, author, url, affiliation, web}) => {
       if (["figure","table"].includes(prev?.kind) && b.kind === "p") b.gap = 9.5;
       if (b.height > 676) warnings.push([key, b.kind, b.height, b.el.textContent.slice(0,50)]);
     });
+    // Keep the epilogue's closing example together if it fits on a fresh page.
+    const closing = key === "epilogue" ? blocks.findLastIndex(b => b.kind === "prose-start") : -1;
     for (let i = n-1; i >= 0; --i) {
       let space = i === 0 ? 691 : 676;
       for (let j = i; j < n; ++j) {
@@ -255,6 +257,7 @@ async ({assets, book, author, url, affiliation, web}) => {
         space -= b.height + (j === i ? 0 : b.gap);
         if (space < 0 && j !== i) break;
         if (next && heading(b) && b.height + next.gap + next.height <= 676) continue;
+        if (next && j >= closing && closing > i && end[closing] === n) continue;
         let score = cost[j+1] + 10000 + space ** 2 * (next ? 1 : .12);
         // A prose divider starts a section just as a numbered heading does.
         if (next?.kind === "prose-start" || next?.kind === "h2") score -= 2500;

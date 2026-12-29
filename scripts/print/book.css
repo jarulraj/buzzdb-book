@@ -105,7 +105,8 @@ pre code:not(:has(.line)) { padding:0 10pt; }
 .line::before { font-size:8.45pt; display:block; line-height:var(--row); width:auto; min-width:0; padding:0 4.5pt 0 0; margin:0; }
 .line.focus { box-shadow:inset 1.85pt 0 var(--focus-hue); }
 .line.focus::before { border-right-color:var(--focus-hue); }
-.no-source .listing { border:0; border-left:1.4pt solid var(--soft-edge); border-radius:0; background:#faf9f7; }
+.chapter-intro.prose > .code-block { --row:12.7pt; margin:0; }
+.no-source .listing, .chapter-intro.prose > .code-block { border:0; border-left:1.4pt solid var(--soft-edge); border-radius:0; background:#faf9f7; }
 .no-source .code-head { display:none; }
 .no-source pre { padding:6pt 0; }
 .no-source pre code { white-space:pre-wrap; overflow-wrap:anywhere; font-size:10pt; line-height:12.7pt; }
@@ -145,6 +146,7 @@ pre code:not(:has(.line)) { padding:0 10pt; }
 .chapter-section .chapter-title.centered {display:block}
 .chapter-section .chapter-intro.prose {display:block; font:440 13pt/18pt var(--serif)}
 .prologue .chapter-intro.prose {font-size:13.6pt}
+.epilogue .chapter-intro.prose > p:has(.drop) {max-width:94%; text-wrap:balance}
 .prose-note p { margin:0; }
 .sheet > .chapter-section:has(> .prose-note) { min-height:676pt; }
 .sheet[id] > .chapter-section:has(> .prose-note) { min-height:691pt; }

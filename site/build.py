@@ -179,8 +179,8 @@ def render_code_block(code_lines: list[str], code_lang: str, *, chapter_number=N
         return f'<pre class="code-block numbered"><code class="{lang_class.strip()}">{"".join(rows)}</code></pre>'
 
     dedented = textwrap.dedent("\n".join(code_lines)).strip("\n")
-    escaped = html.escape(dedented)
-    return f'<pre class="code-block"><code class="{lang_class.strip()}">{escaped}</code></pre>'
+    content = "\n".join(chapter_reader.highlight(dedented.split("\n"), code_lang))
+    return f'<pre class="code-block"><code class="{lang_class.strip()}">{content}</code></pre>'
 
 
 def table_cells(row: str) -> list[str]:

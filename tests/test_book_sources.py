@@ -65,7 +65,8 @@ class BookSources(unittest.TestCase):
         self.assertIn('BuzzDB.<sup><a role="doc-noteref" id="ref-1" href="#note-1"', body)
         self.assertIn('role="doc-footnote" id="note-1"', body)
         self.assertIn('role="doc-backlink" href="#ref-1"', body)
-        self.assertEqual(body.count("BuzzDB is named after Buzz, the mascot of Georgia Tech."), 1)
+        note = 'BuzzDB is named after <a href="https://ramblinwreck.com/buzz">Buzz</a>, the mascot of Georgia Tech.'
+        self.assertEqual(body.count(note), 1)
         self.assertNotIn("[^1]", body)
         self.assertIn("at your disposal is that you can try it.", body)
 
@@ -88,7 +89,14 @@ class BookSources(unittest.TestCase):
         self.assertIn(f'class="previous" href="chapters/{last}/index.html"', epilogue)
         self.assertEqual(epilogue.count('class="next" href="appendix.html"'), 2)
         self.assertIn('class="previous" href="epilogue.html"', build.render_appendix(entries))
-        self.assertEqual(epilogue.count(f'href="chapters/{first}/index.html">Chapter 1</a>'), 2)
+        query = ["SELECT key, SUM(value)", "FROM sales_table", "GROUP BY key;"]
+        highlighted = "\n".join(chapter_reader.highlight(query, "sql"))
+        self.assertIn('<span class="keyword">SELECT</span>', highlighted)
+        self.assertIn(f'<code class="language-sql">{highlighted}</code>', epilogue)
+        for number, section in [(1, "a-declarative-query"), (1, "shared-files"),
+                                (5, "writing-a-page-back"), (18, "ordering-log-writes-and-page-writes")]:
+            slug = entries[number - 1]["chapter_id"]
+            self.assertIn(f'href="chapters/{slug}/index.html#{section}">Chapter {number}</a>', epilogue)
         self.assertIn(f'href="chapters/{first}/index.html#ch1-main-43-57">lines 49 and 50</a>', epilogue)
 
     def test_epilogue_in_full_and_partial_exports(self):
@@ -97,14 +105,17 @@ class BookSources(unittest.TestCase):
         book, _ = export_book.build_tokensmith_markdown(chapters, "Test", "Book")
         closing = book.split("## Epilogue")[1]
         self.assertIn('<a id="chapter-1"></a>', book)
-        self.assertEqual(closing.count("[Chapter 1](#chapter-1)"), 2)
+        for section in ("a-declarative-query", "shared-files"):
+            self.assertIn(f'<a id="section-1-{section}"></a>', book)
+            self.assertIn(f"[Chapter 1](#section-1-{section})", closing)
+        self.assertNotIn("[Chapter 5](", closing)
         self.assertIn("[lines 49 and 50](#ch1-main-43-57)", closing)
         start, _ = export_book.build_tokensmith_markdown(chapters[:1], "Test", "Book")
         self.assertNotIn("## Epilogue", start)
         end, _ = export_book.build_tokensmith_markdown(chapters[-1:], "Test", "Book")
         self.assertIn("lines 49 and 50", end.split("## Epilogue")[1])
         self.assertNotIn("](#ch1-main-43-57)", end)
-        self.assertNotIn("](#chapter-1)", end)
+        self.assertNotIn("[Chapter 1](", end.split("## Epilogue")[1])
 
     def test_reader_theme_and_illustrations(self):
         toc = json.loads(build.GLOBAL_TOC.read_text())

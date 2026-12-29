@@ -115,6 +115,9 @@ def highlight(lines, language):
     from pygments.lexers import get_lexer_by_name
     from pygments.token import Comment, Keyword, Name, Number, String
 
+    if language not in ("cpp", "sql", "python"):
+        return [html.escape(line) for line in lines]
+
     # Tokenize the whole listing so multi-line comments and strings retain their color.
     source = "\n".join(lines) + "\n"
     output = []
@@ -159,10 +162,7 @@ def listing(lines, language, focus, focus_label, caption, note, source_url, chap
                 f'{note}</figcaption>')
 
     lines = [line.rstrip() for line in lines]
-    if language in ("cpp", "sql", "python"):
-        code = highlight(lines, language)
-    else:
-        code = [html.escape(line) for line in lines]
+    code = highlight(lines, language)
     if numbers:
         rows = []
         for number, text in zip(numbers, code, strict=True):

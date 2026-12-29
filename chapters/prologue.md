@@ -42,4 +42,4 @@ Then read on to see how we went about it.
 
 You may occasionally think of a better way of doing things. One advantage of having the program at your disposal is that you can try it.
 
-[^1]: BuzzDB is named after Buzz, the mascot of Georgia Tech.
+[^1]: BuzzDB is named after [Buzz](https://ramblinwreck.com/buzz), the mascot of Georgia Tech.

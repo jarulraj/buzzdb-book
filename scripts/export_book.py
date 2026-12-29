@@ -235,21 +235,29 @@ def includes_epilogue(chapters: list[ChapterDoc]) -> bool:
     return bool(chapters and chapters[-1].toc.number == BOOK["parts"][-1]["chapters"][-1]["chapter_number"])
 
 
-def volume_chapter_link(match: re.Match[str], included: set[int] | None) -> str:
+def volume_anchor(number: int, anchor: str) -> str:
+    return anchor if re.match(r"ch\d+-", anchor) else f"section-{number}-{anchor}"
+
+
+def volume_chapter_link(match: re.Match[str], included: set[int] | None, *, qualify_sections: bool = False) -> str:
     label, number, anchor = match.groups()
     if included is not None and int(number) not in included:
         return label
+    # Chapter-to-chapter source links use explicit listing IDs, including legacy
+    # names such as mvto-txn-state. The epilogue also links to section headings.
+    if qualify_sections and anchor:
+        anchor = volume_anchor(int(number), anchor)
     target = anchor or f"chapter-{int(number)}"
     return f"[{label}](#{target})"
 
 
 def epilogue_text(*, web: bool = False, included: set[int] | None = None) -> str:
-    """Resolve chapter and listing references for the reader and the single-volume download."""
+    """Resolve chapter, section and listing references for the reader and the single-volume download."""
     slugs = {c["chapter_number"]: c["chapter_id"] for part in BOOK["parts"] for c in part["chapters"]}
 
     def chapter_link(match: re.Match[str]) -> str:
         if not web:
-            return volume_chapter_link(match, included)
+            return volume_chapter_link(match, included, qualify_sections=True)
         label, number, anchor = match.groups()
         fragment = f"#{anchor}" if anchor else ""
         return f"[{label}](chapters/{slugs[int(number)]}/index.html{fragment})"
@@ -798,7 +806,7 @@ def glossary(chapters: list[ChapterDoc], *, web: bool = False) -> dict[str, dict
     def destination(number: int, anchor: str) -> str:
         if web:
             return f"chapters/{slugs[number]}/index.html#{anchor}"
-        return "#" + anchor if re.match(r"ch\d+-", anchor) else f"#section-{number}-{anchor}"
+        return "#" + volume_anchor(number, anchor)
 
     for doc in chapters:
         number = doc.toc.number

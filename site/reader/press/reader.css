@@ -96,6 +96,7 @@ h1 {
 #contents .chapter-title { display: block; min-height: 0; }
 :is(#prologue, #epilogue) .chapter-intro { display: block; }
 #prologue .chapter-intro > p + p { clear: left; }
+#epilogue .chapter-intro > p:first-child { display: flow-root; text-wrap: balance; }
 [role="doc-noteref"], [role="doc-backlink"] { text-decoration: none; font-weight: 700; }
 .prose-note { padding-top: 1em; font: 440 var(--note)/1.45 var(--serif); }
 .prose-note::before {
@@ -161,7 +162,10 @@ main :not(pre) > code { padding: .04em .16em; background: var(--quiet); color: v
 .markdown-table th { border-bottom: 1px solid var(--ink); vertical-align: bottom; }
 
 /* Line notes align with their first highlighted line. Diagram notes align with the frame. */
-figure { --row: 24px; }
+figure, .chapter-intro > .code-block { --row: 24px; }
+.chapter-intro > .code-block {
+  clear: left; margin: 0 0 .87em; border-left: 3px solid var(--soft-edge); background: var(--quiet);
+}
 .listing { background: #fcfcfb; border: 1px solid var(--soft-edge); border-radius: 4px; }
 .code-head { background: var(--quiet); border-bottom-color: var(--soft-edge); }
 .code-head :is(.symbol,.file) { color: var(--result-ink); font-size: 15px; }
