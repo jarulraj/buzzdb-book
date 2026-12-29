@@ -229,31 +229,36 @@ document.addEventListener("click", event => {
   }
 });
 
-const swatches = $$("#colors button");
-const defaultAccent = swatches[0].dataset.accent;
-function setAccent(color) {
-  if (!swatches.some(button => button.dataset.accent === color)) color = defaultAccent;
-  document.documentElement.dataset.accent = color;
-  for (const button of swatches) {
-    button.setAttribute("aria-pressed", String(button.dataset.accent === color));
+// The first option in each group is the default, including for stale preferences.
+for (const key of ["accent", "flourish"]) {
+  const options = $$(`#appearance button[data-${key}]`);
+  const storageKey = "buzzdb." + key;
+  function select(value) {
+    const selected = options.find(button => button.dataset[key] === value) || options[0];
+    document.documentElement.dataset[key] = selected.dataset[key];
+    for (const button of options) button.setAttribute("aria-pressed", String(button === selected));
   }
-}
-setAccent(document.documentElement.dataset.accent);
-for (const button of swatches) {
-  button.onclick = () => {
-    setAccent(button.dataset.accent);
-    try {
-      localStorage.setItem("buzzdb.accent", button.dataset.accent);
-    } catch { /* The current page still reflects the selection. */ }
-    expand($("#palette"), false);
-    $("#palette").focus();
-  };
-}
-window.addEventListener("pageshow", event => {
-  if (event.persisted) {
-    try { setAccent(localStorage.getItem("buzzdb.accent")); } catch {}
+  select(document.documentElement.dataset[key]);
+  for (const button of options) {
+    button.onclick = () => {
+      select(button.dataset[key]);
+      try {
+        localStorage.setItem(storageKey, button.dataset[key]);
+      } catch { /* The current page still reflects the selection. */ }
+      expand($("#palette"), false);
+      $("#palette").focus();
+    };
   }
-});
+  // Keep chapters already open in other tabs in sync, including after a reset.
+  window.addEventListener("storage", event => {
+    if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) select(event.newValue);
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) {
+      try { select(localStorage.getItem(storageKey)); } catch {}
+    }
+  });
+}
 
 const blocks = appendix ? $$(".term") : contents ? $$(".book-part a")
   : $$(".chapter-intro p, .chapter-section > :is(h2,h3,h4,p), .chapter-section li, figure, .chapter-section aside p, .chapter-section tr");

@@ -7,8 +7,10 @@
 <meta name="author" content="$author">
 <script>
   try {
-    const accent = localStorage.getItem("buzzdb.accent");
-    if (accent) document.documentElement.dataset.accent = accent;
+    for (const key of ["accent", "flourish"]) {
+      const value = localStorage.getItem("buzzdb." + key);
+      if (value) document.documentElement.dataset[key] = value;
+    }
   } catch { /* Storage can be disabled for local files. */ }
 </script>
 <link rel="stylesheet" href="${root}static/reader.css">
@@ -33,14 +35,22 @@ $icons
       <button id="reset" title="Reset size" aria-label="Reset size">100%</button>
       <button title="Larger text" aria-label="Larger text" id="larger">@icon(Plus)</button>
     </div>
-    <button id="palette" title="Accent color" aria-label="Accent color" aria-expanded="false" aria-controls="colors">@icon(Palette)</button>
-    <div id="colors" class="reader-options" role="group" aria-label="Accent colors" hidden>
-      <button data-accent="rust" title="Rust" aria-label="Rust">@icon(Check)</button>
-      <button data-accent="black" title="Black" aria-label="Black">@icon(Check)</button>
-      <button data-accent="teal" title="Teal" aria-label="Teal">@icon(Check)</button>
-      <button data-accent="blue" title="Blue" aria-label="Blue">@icon(Check)</button>
-      <button data-accent="plum" title="Plum" aria-label="Plum">@icon(Check)</button>
-      <button data-accent="graphite" title="Graphite" aria-label="Graphite">@icon(Check)</button>
+    <button id="palette" title="Accent color and flourish" aria-label="Accent color and flourish" aria-expanded="false" aria-controls="appearance">@icon(Palette)</button>
+    <div id="appearance" class="reader-options" hidden>
+      <span id="accent-label">Accent color</span>
+      <div id="colors" role="group" aria-labelledby="accent-label">
+        <button data-accent="rust" title="Rust" aria-label="Rust">@icon(Check)</button>
+        <button data-accent="black" title="Black" aria-label="Black">@icon(Check)</button>
+        <button data-accent="teal" title="Teal" aria-label="Teal">@icon(Check)</button>
+        <button data-accent="blue" title="Blue" aria-label="Blue">@icon(Check)</button>
+        <button data-accent="plum" title="Plum" aria-label="Plum">@icon(Check)</button>
+        <button data-accent="graphite" title="Graphite" aria-label="Graphite">@icon(Check)</button>
+      </div>
+      <span id="flourish-label">Flourish</span>
+      <div id="flourishes" role="group" aria-labelledby="flourish-label">
+        <button data-flourish="multicolor">@icon(Check) Multicolor</button>
+        <button data-flourish="mono">@icon(Check) Monochrome</button>
+      </div>
     </div>
     $actions
   </div>

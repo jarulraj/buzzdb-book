@@ -1,14 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 54" fill="#161614">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 54">
+  <!-- A single rosette from the Athangudi chapter border. -->
   <defs>
-    <g id="leaf">
-      <path d="M72 34C54 31 49 7 33 8C15 9 21 27 30 23C38 19 28 13 27 20C24 14 35 12 35 19C35 31 15 28 18 15C22 1 43 4 53 16C61 25 64 30 72 34Z"/>
-      <path d="M64 31C52 27 36 45 20 38C9 33 15 23 21 29C16 28 16 34 22 36C33 41 54 24 64 31M22 36Q9 32 2 39Q14 42 22 36"/>
-      <path d="M58 29C49 28 39 17 41 13Q42 22 31 30Q41 31 45 25Q49 30 58 29M59 22Q53 9 45 6Q59 6 59 22"/>
-      <path d="M70 34C55 33 38 42 51 49C59 53 63 40 56 41C61 45 53 50 50 45Q47 39 70 34M48 37Q35 38 30 48Q42 48 48 37"/>
-      <path d="M70 32C64 26 55 10 65 10C61 18 71 20 70 32M68 34Q59 42 67 47Q65 42 68 34"/>
-      <circle cx="9" cy="24" r="2.1"/><circle cx="36" cy="3" r="1.6"/><circle cx="28" cy="43" r="1.7"/>
+    <path id="petal" d="M-1.8 -7.4 L-5 -17 A5.3 5.3 0 1 1 5 -17 L1.8 -7.4 Z"/>
+    <g id="pair">
+      <use href="#petal"/>
+      <use href="#petal" transform="rotate(45)"/>
+    </g>
+    <g id="rosette" fill="#992b21">
+      <use href="#pair"/>
+      <use href="#pair" transform="rotate(90)"/>
+      <use href="#pair" transform="rotate(180)"/>
+      <use href="#pair" transform="rotate(270)"/>
+      <circle r="4.8" fill="#204c6a"/>
+    </g>
+    <path id="curl" d="M-2 -4 C-4 -20 -22 -19 -21 -8 A4 4 0 1 0 -16 -12 Q-10 -15 -7 -8 H-11 Q-9 -2 -2 -4 Z"/>
+    <g id="wing" fill="#105339">
+      <use href="#curl" transform="translate(44 27) scale(1.25 1.12)"/>
+      <use href="#curl" transform="translate(44 27) scale(1.25 -1.12)"/>
+      <path fill="#d7900b" d="M1 27 Q10 25 13 16 Q16 25 25 27 Q16 29 13 38 Q10 29 1 27 Z"/>
     </g>
   </defs>
-  <use href="#leaf"/><use href="#leaf" transform="translate(144 0) scale(-1 1)"/>
-  <path d="M72 1C67 10 68 13 72 22C76 13 77 10 72 1M72 26L76 33L72 40L68 33ZM72 42L75 48L72 53L69 48Z"/>
+  <use href="#wing"/>
+  <use href="#rosette" transform="translate(72 27) scale(1.05)"/>
+  <use href="#wing" transform="translate(144 0) scale(-1 1)"/>
 </svg>

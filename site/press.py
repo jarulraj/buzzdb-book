@@ -8,13 +8,17 @@ from reportlab.lib.colors import HexColor
 
 from book_figures import BORDER, GOLD, INK, MINT, PALE, RUST, TEAL, WHITE
 
-# Define the pattern once so the figures and zoom dialog can share it.
+# Shared SVG definitions for the reader and its zoom dialog.
 PATTERNS = """<svg width="0" height="0" aria-hidden="true" style="position:absolute">
   <defs>
     <pattern id="active-cell" patternUnits="userSpaceOnUse" width="7" height="7">
       <rect width="7" height="7" fill="var(--focus-fill)"/>
       <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="var(--focus-hue)" opacity=".22"/>
     </pattern>
+    <filter id="ornament-ink" color-interpolation-filters="sRGB">
+      <feFlood flood-color="var(--accent)"/>
+      <feComposite in2="SourceAlpha" operator="in"/>
+    </filter>
   </defs>
 </svg>"""
 CAPTIONS = json.loads((Path(__file__).parent / "reader/figure-captions.json").read_text(encoding="utf-8"))
