@@ -131,7 +131,7 @@ async ({assets, book, author, url, affiliation, web}) => {
           for (const ref of all(el, '[role="doc-noteref"]')) {
             block.append(intro.querySelector(ref.hash));
           }
-          add(block, divider ? 15 : 9, "prose");
+          add(block, divider ? 15 : 9, divider ? "prose-start" : "prose");
           divider = false;
         }
       }
@@ -256,7 +256,9 @@ async ({assets, book, author, url, affiliation, web}) => {
         if (space < 0 && j !== i) break;
         if (next && heading(b) && b.height + next.gap + next.height <= 676) continue;
         let score = cost[j+1] + 10000 + space ** 2 * (next ? 1 : .12);
-        if (heading(next)) score -= next.kind === "h2" ? 2500 : 1150;
+        // A prose divider starts a section just as a numbered heading does.
+        if (next?.kind === "prose-start" || next?.kind === "h2") score -= 2500;
+        else if (heading(next)) score -= 1150;
         if (["check","questions"].includes(next?.kind)) score += 2350;
         if (next && b.kind === "p" && ["figure","table","ol","ul"].includes(next.kind))
           score += b.height < 85 ? 60000 : 9000;
