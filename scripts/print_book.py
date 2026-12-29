@@ -57,9 +57,9 @@ def contents(chapters):
     for part, group in groupby(chapters, lambda c: c.toc.part):
         rows = "".join(row(c.toc.title, c.toc.chapter_id, str(c.toc.number)) for c in group)
         yield f'<div class="part"><h2>{escape(part)}</h2>{rows}</div>'
-    yield row("Glossary and Index", "appendix")
     if source.includes_epilogue(chapters):
         yield row("Epilogue", "epilogue")
+    yield row("Glossary and Index", "appendix")
 
 
 def appendix(chapters):
@@ -99,12 +99,12 @@ def manuscript(chapters, rendered, title, subtitle):
         yield (f'<template data-key="{c.chapter_id}" data-number="{c.number}" '
                f'data-backing="{escape(c.backing)}" data-art="{key}" data-part="{escape(c.part)}" '
                f'data-title="{escape(c.title)}">{body}</template>')
-    yield ('<template data-key="appendix" data-title="Glossary and Index">'
-           + "".join(appendix(chapters)) + '</template>')
     if source.includes_epilogue(chapters):
         art = BOOK["parts"][0]["chapters"][0]["chapter_key"]
         yield (f'<template data-key="epilogue" data-art="{art}" data-title="Epilogue">'
                + build.epilogue_body() + '</template>')
+    yield ('<template data-key="appendix" data-title="Glossary and Index">'
+           + "".join(appendix(chapters)) + '</template>')
 
 
 def compose(work, chapters, rendered, title, subtitle):

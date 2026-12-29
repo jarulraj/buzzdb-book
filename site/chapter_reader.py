@@ -316,8 +316,8 @@ def book_outline(entries, current=None, sections=(), *, page="contents"):
             else:
                 chapters.append(f'<a class="toc-chapter" href="{base}{slug}/index.html">{label}</a>')
         parts.append(outline_group(link, chapters, f"nav-{anchor}", f"Toggle chapters in {title}", True, "chapters"))
-    parts.append(standalone("appendix", "Glossary and Index"))
     parts.append(standalone("epilogue", "Epilogue"))
+    parts.append(standalone("appendix", "Glossary and Index"))
     return "".join(parts)
 
 
@@ -360,7 +360,7 @@ def page(chapter, entries, inline_md):
                  '@icon(ArrowRight)</a>')
                  + f'<a class="up" href="{up}" title="Up to {part}" aria-label="Up to {part}">{icon("ArrowUp")}</a>'
                  + (chapter_link(following, "next") if following else
-                    '<a class="next" href="../../appendix.html" aria-label="Appendix" title="Glossary and Index">'
+                    '<a class="next" href="../../epilogue.html" aria-label="Epilogue" title="Epilogue">'
                     '@icon(ArrowRight)</a>')),
         search="Search this chapter", sections=book_outline(entries, chapter.chapter_id, sections),
         body=chapter.body_html,
@@ -368,6 +368,6 @@ def page(chapter, entries, inline_md):
         contribution=contribution_footer(chapter.source_path, f"Chapter {number}: {chapter.title}",
                                          f"chapters/{chapter.slug}/index.html"),
         footer=chapter_link(following, "next", footer=True) or (
-            '<a class="next" href="../../appendix.html"><small>Appendix @icon(ArrowRight)</small>Glossary and Index</a>'
+            '<a class="next" href="../../epilogue.html">Epilogue @icon(ArrowRight)</a>'
         ),
     )

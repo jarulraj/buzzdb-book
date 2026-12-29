@@ -127,7 +127,7 @@ def check_downloads(entries):
     pdf = PdfReader(PDF_OUT)
     check(pdf.metadata.title == BOOK["title"] and pdf.metadata.author == BOOK["author"], "PDF metadata")
     outline = [dest.title for dest in pdf.outline if not isinstance(dest, list)]
-    check(outline[-2:] == ["Glossary and Index", "Epilogue"], "Missing or misplaced PDF epilogue")
+    check(outline[-2:] == ["Epilogue", "Glossary and Index"], "Missing or misplaced PDF epilogue")
     destinations = set()
     for page in pdf.pages:
         for annotation in page.get("/Annots", []):

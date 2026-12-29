@@ -717,10 +717,10 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
         )
 
     body.append(
-        '<section class="book-part" id="appendix-entry"><div class="part-row">'
-        '<h2><a href="appendix.html">Appendix: Glossary and Index</a></h2></div></section>'
         '<section class="book-part" id="epilogue-entry"><div class="part-row">'
         '<h2><a href="epilogue.html">Epilogue</a></h2></div></section>'
+        '<section class="book-part" id="appendix-entry"><div class="part-row">'
+        '<h2><a href="appendix.html">Appendix: Glossary and Index</a></h2></div></section>'
     )
     info = (
         f'<div class="book-info"><strong>{html.escape(toc_data["subtitle"])}</strong>'
@@ -770,12 +770,14 @@ def render_epilogue(entries: list[dict]) -> str:
         page="epilogue", root="", kicker=html.escape(export_book.BOOK_TITLE), title="Epilogue",
         breadcrumbs=('<a href="index.html">Contents</a>@icon(ChevronRight)'
                      '<a href="#top" aria-current="page">Epilogue</a>'),
-        actions=('<a class="previous" href="appendix.html" aria-label="Appendix" title="Glossary and Index">@icon(ArrowRight)</a>'
-                 '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'),
+        actions=(chapter_reader.chapter_link(entries[-1], "previous", base="chapters/")
+                 + '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'
+                   '<a class="next" href="appendix.html" aria-label="Appendix" title="Glossary and Index">'
+                   '@icon(ArrowRight)</a>'),
         search="Search epilogue", sections=chapter_reader.book_outline(entries, page="epilogue"),
         body=epilogue_body(), art_key=art, art_alt=chapter_reader.ILLUSTRATIONS[art],
         contribution=chapter_reader.contribution_footer(export_book.EPILOGUE, "Epilogue", "epilogue.html"),
-        footer='<a href="index.html">Contents</a>',
+        footer='<a class="next" href="appendix.html"><small>Appendix @icon(ArrowRight)</small>Glossary and Index</a>',
     )
 
 
@@ -797,14 +799,12 @@ def render_appendix(entries: list[dict]) -> str:
         page="appendix", root="", kicker="Appendix", title="Glossary and Index",
         breadcrumbs=('<a href="index.html">Contents</a>@icon(ChevronRight)'
                      '<a href="#top" aria-current="page">Appendix</a>'),
-        actions=(chapter_reader.chapter_link(entries[-1], "previous", base="chapters/")
-                 + '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'
-                   '<a class="next" href="epilogue.html" aria-label="Epilogue" title="Epilogue">'
-                   '@icon(ArrowRight)</a>'),
+        actions=('<a class="previous" href="epilogue.html" aria-label="Epilogue" title="Epilogue">@icon(ArrowRight)</a>'
+                 '<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'),
         search="Search glossary", sections=chapter_reader.book_outline(entries, page="appendix"),
         body="".join(body), art_key="contents", art_alt="An open book showing a database.",
         contribution=chapter_reader.contribution_footer(export_book.APPENDIX, "Glossary and Index", "appendix.html"),
-        footer='<a class="next" href="epilogue.html">Epilogue @icon(ArrowRight)</a>',
+        footer='<a href="index.html">Contents</a>',
     )
 
 

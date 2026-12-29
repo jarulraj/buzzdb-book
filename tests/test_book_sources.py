@@ -64,15 +64,15 @@ class BookSources(unittest.TestCase):
         toc = json.loads(build.GLOBAL_TOC.read_text())
         entries = build.book_entries(toc["parts"])
         contents = build.render_index(toc, {})
-        self.assertLess(contents.index('id="appendix-entry"'), contents.index('id="epilogue-entry"'))
-        outline = chapter_reader.book_outline(entries)
-        self.assertTrue(outline.endswith('href="epilogue.html">Epilogue</a>'))
-        epilogue = build.render_epilogue(entries)
         first, last = entries[0]["chapter_id"], entries[-1]["chapter_id"]
-        appendix = build.render_appendix(entries)
-        self.assertIn(f'class="previous" href="chapters/{last}/index.html"', appendix)
-        self.assertEqual(appendix.count('class="next" href="epilogue.html"'), 2)
-        self.assertIn('class="previous" href="appendix.html"', epilogue)
+        self.assertLess(contents.index('id="epilogue-entry"'), contents.index('id="appendix-entry"'))
+        outline = chapter_reader.book_outline(entries)
+        self.assertLess(outline.index(f'href="chapters/{last}/index.html"'), outline.index('href="epilogue.html"'))
+        self.assertLess(outline.index('href="epilogue.html"'), outline.index('href="appendix.html"'))
+        epilogue = build.render_epilogue(entries)
+        self.assertIn(f'class="previous" href="chapters/{last}/index.html"', epilogue)
+        self.assertEqual(epilogue.count('class="next" href="appendix.html"'), 2)
+        self.assertIn('class="previous" href="epilogue.html"', build.render_appendix(entries))
         self.assertEqual(epilogue.count(f'href="chapters/{first}/index.html">Chapter 1</a>'), 2)
         self.assertIn(f'href="chapters/{first}/index.html#ch1-main-43-57">lines 49 and 50</a>', epilogue)
 
@@ -198,7 +198,7 @@ class BookSources(unittest.TestCase):
             reader = build.render_chapter(page)
             self.assertIn(f'href="#{sid}"', reader)
             if doc.toc == toc[-1]:
-                self.assertEqual(reader.count('class="next" href="../../appendix.html"'), 2)
+                self.assertEqual(reader.count('class="next" href="../../epilogue.html"'), 2)
             self.assertNotIn("ORACLE_DATA", page.body_html)
             if options:
                 group, chapter = options
