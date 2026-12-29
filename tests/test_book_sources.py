@@ -60,6 +60,21 @@ class BookSources(unittest.TestCase):
         self.assertIn('src="static/illustrations/contents.webp"', prologue)
         self.assertTrue((chapter_reader.ASSETS / "illustrations/contents.webp").is_file())
 
+    def test_prologue_footnote_and_return_link(self):
+        body = build.prologue_body()
+        self.assertIn('BuzzDB.<sup><a role="doc-noteref" id="ref-1" href="#note-1"', body)
+        self.assertIn('role="doc-footnote" id="note-1"', body)
+        self.assertIn('role="doc-backlink" href="#ref-1"', body)
+        self.assertEqual(body.count("BuzzDB is named after Buzz, the mascot of Georgia Tech."), 1)
+        self.assertNotIn("[^1]", body)
+        self.assertIn("at your disposal is that you can try it.", body)
+
+    def test_prologue_requires_paired_footnotes(self):
+        for text in ("A note.[^1]", "Text.\n\n[^1]: Unused note."):
+            with self.subTest(text=text), patch.object(build.export_book, "prologue_text", return_value=text):
+                with self.assertRaises(ValueError):
+                    build.prologue_body()
+
     def test_epilogue_navigation_and_listing(self):
         toc = json.loads(build.GLOBAL_TOC.read_text())
         entries = build.book_entries(toc["parts"])

@@ -117,9 +117,9 @@ async ({assets, book, author, url, affiliation, web}) => {
       } else {
         // Break long unnumbered essays between paragraphs. A divider travels
         // with the paragraph it introduces, even across a page break.
-        const paragraphGap = key === "prologue" ? 11 : 9;
         let divider = false;
         for (const el of [...intro.children]) {
+          if (el.matches(".prose-note")) continue;
           if (el.matches("hr")) {
             divider = true;
             continue;
@@ -127,7 +127,11 @@ async ({assets, book, author, url, affiliation, web}) => {
           const block = make("div", "chapter-intro prose");
           if (divider) block.append(image("press/divider.svg", "ornament"));
           block.append(el);
-          add(block, divider ? 15 : paragraphGap, "prose");
+          // Count each note against the page containing its reference.
+          for (const ref of all(el, '[role="doc-noteref"]')) {
+            block.append(intro.querySelector(ref.hash));
+          }
+          add(block, divider ? 15 : 9, "prose");
           divider = false;
         }
       }
@@ -212,7 +216,7 @@ async ({assets, book, author, url, affiliation, web}) => {
     const {key, number} = template.dataset;
     const frame = make("section", "measure chapter-section " + (number ? "chapter" : key));
     frame.append(...blocks.map(b => b.el));
-    if (number || key === "appendix" || key === "epilogue") qualify(frame, key);
+    if (key !== "cover" && key !== "contents") qualify(frame, key);
     main.append(frame);
     return {...template.dataset, blocks, frame};
   });
@@ -306,6 +310,8 @@ async ({assets, book, author, url, affiliation, web}) => {
         b.el.style.marginTop = (j ? b.gap + extra : 0) + "pt";
         page.append(b.el);
       });
+      // Move the measured notes below the last paragraph on this sheet.
+      if (!number) page.append(...all(page, ".prose-note"));
       sheet.dataset.page = k;
       sheets.append(sheet);
     }

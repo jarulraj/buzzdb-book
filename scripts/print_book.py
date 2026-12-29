@@ -88,9 +88,8 @@ def manuscript(chapters, rendered, title, subtitle):
       </div></template>'''
     yield '<template data-key="contents" data-title="Contents">' + "".join(contents(chapters)) + '</template>'
     if chapters[0].toc.number == 1:
-        prose, _ = build.markdown_blocks_to_html(source.prologue_text().splitlines())
         yield ('<template data-key="prologue" data-art="contents" data-title="Prologue">'
-               + chapter_reader.introduction(prose) + '</template>')
+               + build.prologue_body() + '</template>')
     entries = {e["chapter_id"]: e for e in build.book_entries(BOOK["parts"])}
     for doc in chapters:
         c = doc.toc

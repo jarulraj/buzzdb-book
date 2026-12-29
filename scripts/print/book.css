@@ -143,8 +143,12 @@ pre code:not(:has(.line)) { padding:0 10pt; }
 .running > a:nth-child(3) {margin-left:auto; text-align:right}
 .running > a:is(:first-child,:nth-child(2)) {white-space:nowrap}
 .chapter-section .chapter-title.centered {display:block}
-.chapter-section .chapter-intro.prose {display:block; font:440 13.6pt/19pt var(--serif)}
-.epilogue .chapter-intro.prose {font-size:13pt; line-height:18pt}
+.chapter-section .chapter-intro.prose {display:block; font:440 13pt/18pt var(--serif)}
+.prologue .chapter-intro.prose {font-size:13.6pt}
+.prose-note p { margin:0; }
+.sheet > .chapter-section:has(> .prose-note) { min-height:676pt; }
+.sheet[id] > .chapter-section:has(> .prose-note) { min-height:691pt; }
+.sheet .prose-note { margin-top:auto; }
 .chapter-section .separated {border-top:.6pt solid var(--border); padding-top:8pt}
 .chapter-section > h4 {font-size:13.4pt}
 .chapter-section > :is(ol,ul) > li > p:last-child {margin-bottom:0}

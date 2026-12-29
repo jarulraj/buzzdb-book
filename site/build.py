@@ -743,8 +743,27 @@ def render_index(toc_data: dict, generated: dict[str, RenderedChapter]) -> str:
     )
 
 
+def prologue_body() -> str:
+    """Use the same numbered Markdown notes in the web reader and the printed book."""
+    source = export_book.prologue_text()
+    definition = re.compile(r"^\[\^(\d+)\]: (.+)$", re.M)
+    prose, _ = markdown_blocks_to_html(definition.sub("", source).splitlines())
+    for number, text in definition.findall(source):
+        marker = f"[^{number}]"
+        if prose.count(marker) != 1:
+            raise ValueError(f"Expected one reference to prologue footnote {number}")
+        ref = (f'<sup><a role="doc-noteref" id="ref-{number}" href="#note-{number}" '
+               f'aria-label="Footnote {number}">{number}</a></sup>')
+        prose = prose.replace(marker, ref)
+        prose += (f'<aside class="prose-note" role="doc-footnote" id="note-{number}">'
+                  f'<p><a role="doc-backlink" href="#ref-{number}" aria-label="Back to reference {number}">'
+                  f'{number}</a> {inline_md(text)}</p></aside>')
+    if re.search(r"\[\^\d+\]", prose):
+        raise ValueError("Undefined prologue footnote")
+    return chapter_reader.introduction(prose)
+
+
 def render_prologue(entries: list[dict]) -> str:
-    prose, _ = markdown_blocks_to_html(export_book.prologue_text().splitlines())
     return chapter_reader.reader_page(
         page="prologue", root="", kicker=html.escape(export_book.BOOK_TITLE), title="Prologue",
         breadcrumbs=('<a href="index.html">Contents</a>@icon(ChevronRight)'
@@ -752,7 +771,7 @@ def render_prologue(entries: list[dict]) -> str:
         actions=('<a class="up" href="index.html" title="Contents" aria-label="Contents">@icon(ArrowUp)</a>'
                  + chapter_reader.chapter_link(entries[0], "next", base="chapters/")),
         search="Search prologue", sections=chapter_reader.book_outline(entries, page="prologue"),
-        body=chapter_reader.introduction(prose),
+        body=prologue_body(),
         art_key="contents", art_alt="An open book showing a database.",
         contribution=chapter_reader.contribution_footer(export_book.PROLOGUE, "Prologue", "prologue.html"),
         footer=chapter_reader.chapter_link(entries[0], "next", footer=True, base="chapters/"),

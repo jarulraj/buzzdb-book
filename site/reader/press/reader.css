@@ -95,6 +95,14 @@ h1 {
 .chapter-intro { display: grid; width: 100%; grid-template-columns: minmax(0,1fr) var(--aside); column-gap: var(--gap); }
 #contents .chapter-title { display: block; min-height: 0; }
 :is(#prologue, #epilogue) .chapter-intro { display: block; }
+#prologue .chapter-intro > p + p { clear: left; }
+[role="doc-noteref"], [role="doc-backlink"] { text-decoration: none; font-weight: 700; }
+.prose-note { padding-top: 1em; font: 440 var(--note)/1.45 var(--serif); }
+.prose-note::before {
+  content: ""; display: block; width: 6em; border-top: 1px solid var(--accent); margin-bottom: .55em;
+}
+.prose-note [role="doc-backlink"] { margin-right: .25em; }
+.prose-note:target p, [role="doc-noteref"]:target { background: var(--accent-soft); }
 .book-info { text-align: center; }
 .book-info a[rel="author"] { font: 600 20px/1.4 var(--serif); }
 @media (min-width: 1041px) {
