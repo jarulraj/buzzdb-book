@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 56">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 214 56" fill="#a44019">
   <!-- Athangudi tile motifs arranged as a tapering border. -->
   <defs>
     <path id="petal" d="M-1.8 -7.4 L-5 -17 A5.3 5.3 0 1 1 5 -17 L1.8 -7.4 Z"/>
@@ -6,33 +6,28 @@
       <use href="#petal"/>
       <use href="#petal" transform="rotate(45)"/>
     </g>
-    <g id="rosette" fill="#992b21">
+    <g id="rosette">
       <use href="#pair"/>
       <use href="#pair" transform="rotate(90)"/>
       <use href="#pair" transform="rotate(180)"/>
       <use href="#pair" transform="rotate(270)"/>
-      <circle r="4.8" fill="#204c6a"/>
+      <circle r="4.8"/>
     </g>
     <path id="curl" d="M-2 -4 C-4 -20 -22 -19 -21 -8 A4 4 0 1 0 -16 -12 Q-10 -15 -7 -8 H-11 Q-9 -2 -2 -4 Z"/>
-    <g id="sprig" fill="#105339">
+    <g id="sprig">
       <use href="#curl"/>
       <use href="#curl" transform="scale(-1 1)"/>
-      <path d="M0 -11 L-7 -18 H-3 L0 -25 3 -18 H7 Z" fill="#d7900b"/>
+      <path d="M0 -11 L-7 -18 H-3 L0 -25 3 -18 H7 Z"/>
     </g>
     <g id="scroll">
       <use href="#sprig"/>
       <use href="#sprig" transform="scale(1 -1)"/>
-      <path d="M-8 0 Q-2 -1 0 -7 Q2 -1 8 0 Q2 1 0 7 Q-2 1 -8 0 Z" fill="#d7900b"/>
-    </g>
-    <g id="wing">
-      <use href="#scroll" transform="translate(144 28) scale(.9 1)"/>
-      <use href="#rosette" transform="translate(103 28) scale(.78)"/>
-      <use href="#scroll" transform="translate(67 28) scale(.72 .8)"/>
-      <use href="#rosette" transform="translate(36 28) scale(.54)"/>
-      <path d="M1 28 Q11 26 15 20 Q15 25 20 28 Q15 31 15 36 Q11 30 1 28 Z" fill="#105339"/>
+      <path d="M-8 0 Q-2 -1 0 -7 Q2 -1 8 0 Q2 1 0 7 Q-2 1 -8 0 Z"/>
     </g>
   </defs>
-  <use href="#wing"/>
-  <use href="#wing" transform="translate(380 0) scale(-1 1)"/>
-  <use href="#rosette" transform="translate(190 28) scale(1.05)"/>
+  <use href="#rosette" transform="translate(20 28) scale(.78)"/>
+  <use href="#scroll" transform="translate(61 28) scale(.9 1)"/>
+  <use href="#rosette" transform="translate(107 28) scale(1.05)"/>
+  <use href="#scroll" transform="translate(153 28) scale(.9 1)"/>
+  <use href="#rosette" transform="translate(194 28) scale(.78)"/>
 </svg>

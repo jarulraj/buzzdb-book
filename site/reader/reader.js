@@ -229,36 +229,33 @@ document.addEventListener("click", event => {
   }
 });
 
-// The first option in each group is the default, including for stale preferences.
-for (const key of ["accent", "flourish"]) {
-  const options = $$(`#appearance button[data-${key}]`);
-  const storageKey = "buzzdb." + key;
-  function select(value) {
-    const selected = options.find(button => button.dataset[key] === value) || options[0];
-    document.documentElement.dataset[key] = selected.dataset[key];
-    for (const button of options) button.setAttribute("aria-pressed", String(button === selected));
-  }
-  select(document.documentElement.dataset[key]);
-  for (const button of options) {
-    button.onclick = () => {
-      select(button.dataset[key]);
-      try {
-        localStorage.setItem(storageKey, button.dataset[key]);
-      } catch { /* The current page still reflects the selection. */ }
-      expand($("#palette"), false);
-      $("#palette").focus();
-    };
-  }
-  // Keep chapters already open in other tabs in sync, including after a reset.
-  window.addEventListener("storage", event => {
-    if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) select(event.newValue);
-  });
-  window.addEventListener("pageshow", event => {
-    if (event.persisted) {
-      try { select(localStorage.getItem(storageKey)); } catch {}
-    }
-  });
+const accents = $$("#colors button[data-accent]");
+const accentKey = "buzzdb.accent";
+function selectAccent(value) {
+  const selected = accents.find(button => button.dataset.accent === value) || accents[0];
+  document.documentElement.dataset.accent = selected.dataset.accent;
+  for (const button of accents) button.setAttribute("aria-pressed", String(button === selected));
 }
+selectAccent(document.documentElement.dataset.accent);
+for (const button of accents) {
+  button.onclick = () => {
+    selectAccent(button.dataset.accent);
+    try {
+      localStorage.setItem(accentKey, button.dataset.accent);
+    } catch { /* The current page still reflects the selection. */ }
+    expand($("#palette"), false);
+    $("#palette").focus();
+  };
+}
+// Keep chapters already open in other tabs in sync, including after a reset.
+window.addEventListener("storage", event => {
+  if (event.storageArea === localStorage && (event.key === accentKey || event.key === null)) selectAccent(event.newValue);
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted) {
+    try { selectAccent(localStorage.getItem(accentKey)); } catch {}
+  }
+});
 
 const blocks = appendix ? $$(".term") : contents ? $$(".book-part a")
   : $$(".chapter-intro p, .chapter-section > :is(h2,h3,h4,p), .chapter-section li, figure, .chapter-section aside p, .chapter-section tr");

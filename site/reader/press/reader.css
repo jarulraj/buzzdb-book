@@ -78,15 +78,13 @@ h1 {
   font: 400 clamp(34px, 3.2vw, 44px)/1.06 var(--caps);
   letter-spacing: .015em; text-transform: lowercase; margin: .24em 0 0;
 }
-.chapter-title > div::before, #flourishes button::after {
-  display: block; content: ""; width: 100%; aspect-ratio: 380 / 56;
-  background: url(flourish.svg) center / contain no-repeat;
-}
-.chapter-title > div::before { width: min(255px, 69%); margin: 0 auto .72rem; }
-#flourishes [data-flourish="mono"]::after,
-:root[data-flourish="mono"] :is(.chapter-title > div, .chapter-section)::before,
-:root[data-flourish="mono"] .chapter-intro > .section-break {
+/* The SVGs use the print edition's Rust ink. Recolor them with the reader accent. */
+.chapter-title > div::before, .chapter-section::before, .chapter-intro > .section-break {
   filter: url(#ornament-ink);
+}
+.chapter-title > div::before {
+  display: block; content: ""; width: min(74px, 20%); aspect-ratio: 214 / 56;
+  background: url(flourish.svg) center / contain no-repeat; margin: 0 auto .72rem;
 }
 .chapter-intro, .chapter-section {
   font: 440 var(--prose)/1.5 var(--serif);
@@ -134,7 +132,7 @@ h1 {
 .chapter-intro p, .chapter-section > p { margin-bottom: .87em; }
 .chapter-section + .chapter-section { border: 0; margin-top: 1.9em; padding: 0; }
 .chapter-section::before, .chapter-intro > .section-break {
-  content: ""; display: block; width: 3.7em; aspect-ratio: 144 / 54;
+  content: ""; display: block; width: .71em; aspect-ratio: 1;
   background: url(divider.svg) center / contain no-repeat; margin: 0 auto 1.22em;
 }
 .chapter-intro > .section-break { border: 0; margin-top: 1.35em; }

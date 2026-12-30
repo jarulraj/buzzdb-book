@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 from scripts import export_book
@@ -117,6 +118,18 @@ class BookSources(unittest.TestCase):
         self.assertNotIn("](#ch1-main-43-57)", end)
         self.assertNotIn("[Chapter 1](", end.split("## Epilogue")[1])
 
+    def test_shared_monochrome_dividers(self):
+        press = chapter_reader.ASSETS / "press"
+        for name, motifs in (("flourish", ["#rosette", "#scroll", "#rosette", "#scroll", "#rosette"]),
+                             ("divider", ["#rosette"])):
+            with self.subTest(name=name):
+                svg = ET.parse(press / f"{name}.svg").getroot()
+                self.assertEqual([node.get("href") for node in svg.findall("{*}use")], motifs)
+                self.assertEqual(svg.get("fill"), "#a44019")
+                self.assertFalse(svg.findall(".//*[@fill]"))
+        self.assertIn("filter: url(#ornament-ink)", (press / "reader.css").read_text())
+        self.assertIn('flood-color="var(--accent)"', chapter_reader.press.PATTERNS)
+
     def test_reader_theme_and_illustrations(self):
         toc = json.loads(build.GLOBAL_TOC.read_text())
         chapters = build.load_chapters(toc)
@@ -127,6 +140,7 @@ class BookSources(unittest.TestCase):
                 page = build.render_chapter(chapter, toc)
                 self.assertIn('<html lang="en" data-accent="rust">', page)
                 self.assertIn('<button data-accent="rust" title="Rust"', page)
+                self.assertNotIn('data-flourish', page)
                 self.assertIn('href="../../static/press/reader.css"', page)
                 initial = chapter.source_path.read_text().split("\n\n", 1)[1][0]
                 self.assertIn(f'data-initial="{initial}"><p>{initial}', page)
